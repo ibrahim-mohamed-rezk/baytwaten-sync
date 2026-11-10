@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE INDEX IF NOT EXISTS notifications_read ON notifications(read, important);
 -- unparsed messages the user hid from the panel's alert (still listed on /unparsed)
 CREATE TABLE IF NOT EXISTS unparsed_dismissed (msg_id INTEGER PRIMARY KEY, at TEXT NOT NULL);
+-- daily-counter gaps the user hid with ✕ (e.g. the channel itself skipped that number)
+CREATE TABLE IF NOT EXISTS gap_dismissed (day TEXT NOT NULL, counter INTEGER NOT NULL, at TEXT NOT NULL,
+                                          PRIMARY KEY (day, counter));
 CREATE TABLE IF NOT EXISTS log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at TEXT NOT NULL, plot_id INTEGER, action TEXT NOT NULL, detail TEXT
@@ -176,13 +179,59 @@ def update_plot(plot_id: int, **fields) -> None:
     x(f"UPDATE plots SET {cols} WHERE id=?", (*fields.values(), plot_id))
 
 
-def missing_day_counts(day: str) -> list[int]:
-    """Gaps in the channel's daily counter (إجمالي اليوم) = messages we never received."""
-    seen = sorted({r["day_count"] for r in q(
-        "SELECT day_count FROM plots WHERE posted_at LIKE ? AND day_count IS NOT NULL", (day + "%",))})
-    if not seen:
-        return []
-    return sorted(set(range(seen[0], seen[-1] + 1)) - set(seen))
+RESET_DROP = 5  # a counter this much lower than the one before = the channel started a new day
+
+
+def _day_gaps(day: str) -> list[tuple[int, dict | None, dict | None]]:
+    """Gaps in the channel's daily counter (إجمالي اليوم) on `day`, each with the saved messages around it.
+
+    The channel's counter resets at ITS midnight, which is 11 PM in Cairo (2026-10-31: 122, 123, 124, 125 then 0, 0),
+    so one Cairo day holds two runs. Rows go in message order and a big drop starts a new run; only numbers
+    missing inside a run count. Counting the whole day as one run reported 1..121 as missing."""
+    rows = q("SELECT msg_id, posted_at, city, plot, day_count FROM plots WHERE posted_at LIKE ? "
+             "AND day_count IS NOT NULL ORDER BY msg_id", (day + "%",))
+    runs: list[list[dict]] = []
+    for r in rows:
+        if not runs or r["day_count"] < runs[-1][-1]["day_count"] - RESET_DROP:
+            runs.append([])
+        runs[-1].append(r)
+    out = []
+    for run in runs:
+        by_n = sorted(run, key=lambda r: r["day_count"])
+        seen = {r["day_count"] for r in run}
+        for n in range(by_n[0]["day_count"] + 1, by_n[-1]["day_count"]):
+            if n not in seen:
+                out.append((n, next(r for r in reversed(by_n) if r["day_count"] < n),
+                            next(r for r in by_n if r["day_count"] > n)))
+    return out
+
+
+def missing_day_counts(day: str, include_dismissed: bool = False) -> list[int]:
+    """Gaps in the channel's daily counter = messages we never received (or the channel skipped).
+    Gaps the user hid (gap_dismissed) are left out unless include_dismissed."""
+    gaps = {n for n, _, _ in _day_gaps(day)}
+    if not include_dismissed:
+        gaps -= {r["counter"] for r in q("SELECT counter FROM gap_dismissed WHERE day=?", (day,))}
+    return sorted(gaps)
+
+
+def gaps() -> list[dict]:
+    """Every counter gap on every day, newest first, with the messages just before and after it."""
+    out = []
+    days = [r["d"] for r in q("SELECT DISTINCT substr(posted_at, 1, 10) d FROM plots WHERE day_count IS NOT NULL "
+                              "ORDER BY d DESC")]
+    for day in days:
+        hidden = {r["counter"] for r in q("SELECT counter FROM gap_dismissed WHERE day=?", (day,))}
+        for n, before, after in reversed(_day_gaps(day)):
+            out.append({"day": day, "counter": n, "dismissed": n in hidden, "before": before, "after": after})
+    return out
+
+
+def dismiss_gap(day: str, counter: int, hide: bool = True) -> None:
+    if hide:
+        x("INSERT OR IGNORE INTO gap_dismissed(day, counter, at) VALUES(?,?,?)", (day, counter, now()))
+    else:
+        x("DELETE FROM gap_dismissed WHERE day=? AND counter=?", (day, counter))
 
 
 def new_today(key: str, day: str, items) -> set[str]:

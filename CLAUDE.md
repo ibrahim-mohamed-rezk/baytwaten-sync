@@ -21,7 +21,8 @@ UI text is Egyptian Arabic, RTL.
 
 ## Layout
 - `app/parser.py`: parses a message into city/sector/block/plot/area/features/down_payment/day_count/project counts.
-  `normalize()` folds Arabic variants (ة/ه, ى/ي, أ/ا, digits, punctuation). `plot_key` = city|sector|block|plot.
+  `normalize()` folds Arabic variants (ة/ه, ى/ي, أ/ا, digits, punctuation). It applies NFC and drops combining marks
+  first: madinty writes "حدائق" as ي + combining hamza (U+064A U+0654), Telegram as one ئ, and they never matched. `plot_key` = city|sector|block|plot.
   Hourly "🔥 الأكثر حجزًا" summaries are ignored.
 - `app/listener.py`: Telethon client. Resolves the invite link via `CheckChatInviteRequest`, then runs a NewMessage handler and `catch_up()`.
   - **Don't rely on push updates alone.** Telethon can miss channel updates after a short disconnect or sleep.
@@ -49,6 +50,25 @@ UI text is Egyptian Arabic, RTL.
     open / hidden / saved-since. Each card shows the reason (`parser.why_unparsed()`), the counter, the times and the full text.
     `GET /api/unparsed` reads them back from the channel while the listener is connected (`Listener.fetch()`, read-only):
     it upgrades truncated texts and adds the post/edit times.
+  - Counter gaps: the panel's alert lists today's open gaps as chips, each with a ✕ (`POST /api/gaps/{day}/{n|all}/dismiss|restore`,
+    table `gap_dismissed`). A hidden gap leaves `missing_day_counts()` (so also the alert, the header badge and the gap
+    resync), unless `include_dismissed=True`. When "هات الرسايل الناقصة" brings nothing back, the channel itself skipped it.
+    The unparsed page's "🔢 عدادات ناقصة" tab (`?tab=gaps`, `GET /api/gaps` = `db.gaps()`) lists every day's gaps as ranges,
+    with the messages around each (12 or fewer), hide/restore per gap or per day, and "🔁 هات رسايل اليوم ده"
+    (`POST /api/gaps/{day}/refetch` -> `Listener.refetch_day()`, that day only, deduped). Its toast says which missing
+    numbers aren't in the channel at all (`parser.day_counter()` over every message read, parsed or not) and which are
+    there but unreadable.
+  - **History:** Telegram has no read limit here, the channel keeps everything (since 2025-02, ~17,600 messages). The panel
+    only started on 2026-10-28 and its first catch-up read just that day, so earlier days (e.g. 2026-10-01: 207 messages,
+    207 in madinty) have no rows. `refetch_day()` brings a day back; for a **past** day it saves with `old=True`, which
+    routes new plots to `on_old_plot` = verify only, never approve, even in auto mode (a plot available in madinty weeks
+    later may have been cancelled). The compare page shows "📥 هات رسايل اليوم ده من التليجرام" when telegram < dashboard.
+  - **The channel's counter resets at its own midnight = 11 PM Cairo** (2026-10-31: 122..125, then 0, 0). `db._day_gaps()`
+    splits a Cairo day into runs at a drop of more than `RESET_DROP` (5) and only counts gaps inside a run.
+    Before that, 2026-10-31 showed 1..121 as missing.
+  - **The channel itself skips numbers**, checked against the channel on 2026-11-04: 2026-10-30 goes 4 (16:00) -> 119 (18:20),
+    2026-10-25 jumps 17 -> 36 and 47 -> 123 within a minute, 2026-10-29 has 77, 79, 79 and no 78. Those gaps are real
+    in the counter but no message was ever posted, so hiding them is right.
   - "✈️ افتح في التليجرام" links are `tg://privatepost?channel=<id>&post=<msg_id>`. They open the Telegram desktop app,
     members only. The id is saved as setting `tg_channel_id` when the listener connects.
 - `app/db.py`: SQLite (`data.sqlite3`, overridable with `SYNC_DB_PATH`, which tests use). Tables: `plots`, `settings`, `region_aliases`, `log`.
@@ -177,6 +197,14 @@ UI text is Egyptian Arabic, RTL.
     sub-plot): the sub-plot is ignored and the area picks among `35-1-1/2/3`; a tie stays "أكتر من قطعة مطابقة".
     A candidate whose own code (from its plot number, المجاورة or region) contradicts Telegram's is dropped
     entirely, not even suggested. Before this, a bare `38` in district TJ was suggested for "( T I)".
+  - Neighborhoods written as ordinal words: أسيوط الجديدة block "المجاورة الرابعة" + 🏘 "الحى السادس مجاورة (4-5)" is madinty
+    `37-4` in "الحى السادس - المجاورة 4 - 5". `dashboard._key()` (normalize + drop ال before مجاورة/منطقة + ordinal word
+    right after them -> digit) is used for codes and every region comparison, including `main.py`'s candidates/alias checks.
+  - Letter suffix Telegram never names: أكتوبر الجديدة has `154A` (743.9) / `154B` (500) while Telegram sends "154" with no
+    code in the block. `same_number_loose()` lets any suffix through only when Telegram names no neighborhood at all;
+    such a guessed suffix is confident only with both areas known and exactly one within 1 m².
+  - `region_ok()` is the one region check (match, candidates window, review note, alias). It also accepts a region whose own
+    " - " parts each equal 🏘 or a block run: "منطقة عمرانى 2 جنوب طريق الواحات - الحي الثاني" = 🏘 + block's "الحى الثانى".
   - The region matches if it equals 🏘 or any run of whole " - " parts of the block (first part, whole block, last two…).
     أسوان: block "منطقة 350 فدان - جنوب الحى السياحى - منطقة (2)" holds the region "جنوب الحى السياحى - منطقة (٢)". Example: السادات 🏘
     "المحور المركزى" with block "المحور المركزى الثانى - منطقة D" matches the region "المحور المركزى الثانى".
@@ -192,7 +220,11 @@ UI text is Egyptian Arabic, RTL.
       reserved in the dashboard becomes done (`auto_verified`).
     - When several candidates fit equally (السادات `56-1-1` 630.0 vs `56-1-2` 630.5, Telegram "630"), the row keeps them in
       `plots.choices` (JSON) and the panel shows one button per candidate, with its madinty status.
-      `POST /api/plots/{id}/approve?dashboard_id=` only accepts an id from those choices.
+    - "🔎 اختار من مدينتي" (every pending/review row) opens a window listing every madinty plot for that number
+      (`GET /api/plots/{id}/candidates?q=`, read-only, any other number can be searched). Each row shows which of
+      city / number / region / area agree, the likeliest first. Picking one asks first, then
+      `POST /api/plots/{id}/approve?dashboard_id=&q=` reserves it, or just links it if already reserved. The id must
+      still be in a fresh search of `q`, else 409 (log `manual_pick`). No region alias is learned from a pick.
 
 ## Status (2026-10-28)
 Done and tested locally: the parser on real messages, the panel UI, dedupe and gap detection, and the whole approve flow

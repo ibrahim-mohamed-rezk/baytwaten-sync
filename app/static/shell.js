@@ -22,7 +22,8 @@ async function api(path, method = "GET") {
 function toast(msg, log = true) {
   let t = $("toast");
   if (!t) { t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
-  t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2500);
+  t.textContent = msg; t.classList.add("show"); clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.remove("show"), Math.max(2500, msg.length * 60));  // long messages stay longer
   if (!log) return;
   const level = msg.startsWith("⚠️") ? "warning" : msg.startsWith("✅") ? "success" : "info";
   fetch("/api/notifications/panel", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -92,7 +93,8 @@ const Shell = (() => {
     { href: "/compare", icon: "📊", label: "مقارنة مع مدينتي",
       badge: s => s.compare?.wrong, hint: "حجوزات النهارده في مدينتي من غير رسالة تليجرام" },
     { href: "/unparsed", icon: "📨", label: "رسايل مااتقرتش",
-      badge: s => s.unparsed?.length, hint: "رسايل النهارده اللي شكلها حجز ومااتقرتش" },
+      badge: s => (s.unparsed?.length || 0) + (s.missing?.length || 0),
+      hint: "رسايل النهارده اللي شكلها حجز ومااتقرتش، وعدادات ناقصة" },
     { href: "/notifications", icon: "🔔", label: "الإشعارات",
       badge: s => s.notifications_unread, hint: "إشعارات مهمة مش مقروءة" },
   ];

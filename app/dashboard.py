@@ -251,9 +251,25 @@ def _split_plot(s: str | None) -> tuple[str, str | None] | None:
 # "منطقة (CC) فيلات" -> "cc". A block can name two: "المجاورة 1- منطقة B" -> ["1", "b"].
 CODE = re.compile(r"(?:منطقه|مجاوره)\s+([a-z0-9]+(?:\s+[a-z0-9]+)*)")
 
+# أسيوط الجديدة: Telegram writes the neighborhood as a word ("المجاورة الرابعة") and the district as
+# "الحى السادس مجاورة (4-5)"; madinty has "37-4" in "الحى السادس - المجاورة 4 - 5".
+_ORDINALS = {"اول": "1", "اولي": "1", "ثاني": "2", "ثانيه": "2", "ثالث": "3", "ثالثه": "3", "رابع": "4",
+             "رابعه": "4", "خامس": "5", "خامسه": "5", "سادس": "6", "سادسه": "6", "سابع": "7", "سابعه": "7",
+             "ثامن": "8", "ثامنه": "8", "تاسع": "9", "تاسعه": "9", "عاشر": "10", "عاشره": "10"}
+_AREA_WORD = re.compile(r"(?<!\S)(?:ال)?(منطقه|مجاوره)(?:\s+ال(\S+))?")
+
+
+def _key(s: str | None) -> str:
+    """normalize(), plus "المجاورة الرابعة" == "مجاورة 4": drops ال before مجاورة/منطقة and turns an ordinal
+    word right after them into its digit. Other words ("الحى السادس") stay as they are."""
+    def sub(m):
+        word = _ORDINALS.get(m.group(2) or "")
+        return m.group(1) + (" " + word if word else (" ال" + m.group(2) if m.group(2) else ""))
+    return _AREA_WORD.sub(sub, normalize(s))
+
 
 def _codes(s: str | None) -> list[str]:
-    return [c.replace(" ", "") for c in CODE.findall(normalize(s))]
+    return [c.replace(" ", "") for c in CODE.findall(_key(s))]
 
 
 def _code(s: str | None) -> str | None:
@@ -273,7 +289,7 @@ def same_plot_number(dash_plot: str, tg_plot: str, tg_block: str | None = None) 
         return False
     if a[1] == b[1]:
         return True
-    block = normalize(tg_block).split()
+    block = _key(tg_block).split()
     return b[1] is None and a[1] in {block[-1] if block else None, *_codes(tg_block)} - {None}
 
 
@@ -302,16 +318,39 @@ def match(plot: dict, candidates: list[dict], region_alias: str | None = None) -
     tg_split = _split_plot(plot["plot"])
     tg_codes = {tg_split[1]} if tg_split and tg_split[1] else set(_codes(block))
     same = [c for c in candidates
-            if same_plot_number(c["plot"], plot["plot"], block)
+            if same_number_loose(c["plot"], plot["plot"], block)
             and normalize(c["city"]) == normalize(plot["city"])
             and not (tg_codes and _neighborhood(c) not in (None, *tg_codes))]
-    parts = re.split(r"\s+[-–]\s+", block)
-    wanted = {normalize(plot["sector"])} | {normalize(" ".join(parts[i:j]))
-                                           for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)}
-    if region_alias:
-        wanted.add(normalize(region_alias))
-    by_region = [c for c in same if normalize(c["region"]) in wanted - {""}]
+    by_region = [c for c in same if region_ok(c["region"], plot, region_alias)]
     pool = by_region or same
     if len(pool) > 1 and plot.get("area"):
         pool = [c for c in pool if c.get("area") and abs(c["area"] - plot["area"]) < 1] or pool
-    return pool, bool(by_region) and len(pool) == 1 and area_matches(pool[0], plot)
+    if len(pool) != 1 or not by_region:
+        return pool, False
+    c = pool[0]
+    if not same_plot_number(c["plot"], plot["plot"], block):  # suffix guessed: only the area can pick it
+        return pool, bool(c.get("area") and plot.get("area")) and abs(c["area"] - plot["area"]) < 1
+    return pool, area_matches(c, plot)
+
+
+def same_number_loose(dash_plot: str, tg_plot: str, tg_block: str | None = None) -> bool:
+    """same_plot_number(), or: Telegram names no neighborhood at all (bare "330", block without a code) and the
+    dashboard number has a suffix ("330A", "330B"). أكتوبر الجديدة does that; match() then needs the area to pick."""
+    if same_plot_number(dash_plot, tg_plot, tg_block):
+        return True
+    a, b = _split_plot(dash_plot), _split_plot(tg_plot)
+    return bool(a and b and a[0] == b[0] and a[1] and b[1] is None and not _codes(tg_block))
+
+
+def region_ok(region: str | None, plot: dict, region_alias: str | None = None) -> bool:
+    """The dashboard region equals 🏘, a run of whole " - " parts of the block, or the alias; or each of its own
+    " - " parts is one of those: أكتوبر الجديدة "منطقة عمرانى 2 جنوب طريق الواحات - الحي الثاني" = 🏘 + the block's
+    "الحى الثانى". Exact (normalized) comparisons only, no prefix guessing."""
+    parts = re.split(r"\s+[-–]\s+", plot.get("block") or "")
+    wanted = {_key(plot.get("sector"))} | {_key(" ".join(parts[i:j]))
+                                           for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)}
+    if region_alias:
+        wanted.add(_key(region_alias))
+    wanted -= {""}
+    own = [_key(p) for p in re.split(r"\s+[-–]\s+", region or "")]
+    return _key(region) in wanted or (len(own) > 1 and all(p in wanted for p in own))

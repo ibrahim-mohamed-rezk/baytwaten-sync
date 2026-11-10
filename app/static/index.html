@@ -30,6 +30,10 @@
   .note { margin-top:4px; color:var(--muted); font-size:12px; white-space:normal; max-width:280px; }
   .actions { display:flex; gap:6px; align-items:center; }
   #missingBox button { margin-inline-start:8px; }
+  .gap-chip { display:inline-flex; align-items:center; gap:2px; background:#fff; border:1px solid #fcd34d; border-radius:999px;
+              padding:0 4px 0 10px; margin-inline-start:4px; font-weight:700; }
+  .gap-chip button { margin:0 !important; border:none; background:transparent; color:#92400e; padding:0 6px; font-size:14px; }
+  .gap-chip button:hover { background:#fef3c7; }
   #unparsedBox summary { cursor:pointer; }
   .raw-head { display:flex; align-items:center; gap:10px; margin-top:10px; color:var(--text); }
   .raw-head + pre.raw { margin-top:6px; }
@@ -51,6 +55,18 @@
   .bar.finished div { background:var(--green); }
   .progress-nums { display:flex; justify-content:space-between; font-size:13px; color:var(--muted); margin:8px 0 14px; }
   .modal .foot { display:flex; justify-content:flex-start; gap:8px; }
+  #confirmModal { z-index:20; }  /* above the pick window */
+  #pickModal .box { width:min(1000px, 100%); max-height:90vh; display:flex; flex-direction:column; }
+  .pick-tg { background:var(--soft); border-radius:10px; padding:10px 14px; font-size:14px; margin-bottom:12px; }
+  .pick-tg b { font-size:16px; }
+  .pick-search { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  .pick-list { overflow:auto; border:1px solid var(--line); border-radius:10px; }
+  .pick-list tr.fits { background:#f0fdf4; }
+  .pick-list tr.other-city { opacity:.55; }
+  .pick-list td.yes { color:var(--green); font-weight:600; }
+  .pick-list td.no { color:var(--red); }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; background:var(--soft); }
+  .pill.reserved { background:#fee2e2; color:#991b1b; } .pill.available { background:#dcfce7; color:#166534; }
 </style>
 </head>
 <body>
@@ -62,6 +78,7 @@
   <div id="missingBox" class="alert">
     <span id="missingText"></span>
     <button id="refetchBtn" title="بيقرا كل رسايل النهارده من القناة تاني، ومش هيكرر اللي اتسجل">🔁 هات الرسايل الناقصة</button>
+    <a class="link" href="/unparsed?tab=gaps">التفاصيل ←</a>
   </div>
   <div id="unparsedBox" class="alert err">
     <details><summary id="unparsedTitle"></summary><div id="unparsedList"></div>
@@ -94,6 +111,22 @@
     <div class="empty" id="empty" hidden>مفيش قطع هنا</div>
   </div>
 </main>
+<div id="pickModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="pickTitle">
+  <div class="box">
+    <h2 id="pickTitle">🔎 اختار القطعة الصح من مدينتي</h2>
+    <div class="pick-tg" id="pickTg"></div>
+    <div class="pick-search">
+      <input type="search" id="pickQ" placeholder="رقم القطعة في مدينتي">
+      <button id="pickGo">بحث</button>
+      <label><input type="checkbox" id="pickSameCity" checked> نفس المدينة بس</label>
+      <span class="grow"></span>
+      <button id="pickClose">✕ قفل</button>
+    </div>
+    <p class="muted" id="pickNote"></p>
+    <div class="pick-list"><table><thead><tr><th>رقم القطعة</th><th>المدينة</th><th>المنطقة</th><th>المجاورة</th>
+      <th>المساحة</th><th>الحالة في مدينتي</th><th>#مدينتي</th><th></th></tr></thead><tbody id="pickRows"></tbody></table></div>
+  </div>
+</div>
 <div id="confirmModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
   <div class="box">
     <h2 id="confirmTitle"></h2>
@@ -131,8 +164,12 @@ function renderState(s) {
   $("errorBox").style.display = L.error ? "block" : "none";
   $("errorBox").textContent = L.error ? "⚠️ " + L.error : "";
   $("missingBox").style.display = state.missing.length ? "block" : "none";
-  $("missingText").textContent = state.missing.length
-    ? `⚠️ في رسايل ماوصلتش النهارده (حسب عداد "إجمالي اليوم"): ${state.missing.join("، ")}` : "";
+  const gapKey = state.missing.join(",");
+  if ($("missingText")._key !== gapKey) {  // re-render only on change, so a click isn't lost to the 5s poll
+    $("missingText")._key = gapKey;
+    $("missingText").innerHTML = state.missing.length ? `⚠️ في رسايل ماوصلتش النهارده (حسب عداد "إجمالي اليوم"): `
+      + state.missing.map(n => `<span class="gap-chip">${n}<button data-gap="${n}" title="اخفي العداد ده (لو القناة نفسها نطّته)">✕</button></span>`).join("") : "";
+  }
   const un = state.unparsed || [], unKey = un.map(u => u.msg_id).join(",") + "|" + state.tg_channel_id;
   $("unparsedBox").style.display = un.length ? "block" : "none";
   if ($("unparsedBox")._key !== unKey) {  // don't re-render every poll, it would collapse the details
@@ -249,6 +286,7 @@ async function loadRows() {
   $("empty").hidden = rows.length > 0;
   const canApprove = state?.dashboard_configured;
   renderHeads();
+  lastRows = rows;
   $("rows").innerHTML = sortRows(rows).map(r => {
     const isNew = !firstLoad && !seen.has(r.id);
     seen.add(r.id);
@@ -259,6 +297,7 @@ async function loadRows() {
         data-label="${esc(c.plot)} (${esc(c.area)} م²)" ${c.status === "reserved" ? "data-reserved=1" : ""} title="${esc(c.region)} – قطعة مدينتي #${esc(c.id)}">${c.status === "reserved" ? "هي دي" : "احجز"} ${esc(c.plot)}<span class="sub">${esc(c.area)} م²${c.status === "reserved" ? " · محجوزة في مدينتي" : ""}</span></button>`));
       else if (canApprove && r.suggest_id) act.push(`<button class="ok" data-a="link-region" title="هيفتكر إن المنطقة دي هي نفسها بعد كده">اربط وحدّث</button>`);
       else if (canApprove) act.push(`<button class="ok" data-a="approve">حدّث الداشبورد</button>`);
+      if (canApprove) act.push(`<button data-pick-open title="شوف كل القطع اللي بالرقم ده في مدينتي واختار الصح">🔎 اختار من مدينتي</button>`);
       act.push(`<button data-a="mark-done">تم يدوي</button>`);
       act.push(`<button class="danger" data-a="reject">رفض</button>`);
     } else {
@@ -285,6 +324,7 @@ $("rows").addEventListener("click", async e => {
     navigator.clipboard.writeText(e.target.textContent).then(() => toast("اتنسخ رقم القطعة " + e.target.textContent));
     return;
   }
+  if (e.target.closest("[data-pick-open]")) return openPick(+tr.dataset.id);
   const btn = e.target.closest("[data-a]"); if (!btn) return;
   const a = btn.dataset.a, pick = btn.dataset.pick;
   if (pick && !await askConfirm("القطعة دي هي الصح؟", btn.dataset.reserved
@@ -311,6 +351,71 @@ $("approveAll").onclick = async () => {
 };
 
 // In-page replacement for window.confirm(). Resolves true on OK, false on cancel / Esc / click outside.
+// "🔎 اختار من مدينتي": every madinty plot with this number (or another number you search), how each compares with
+// the message, and a button to link it. Reserving asks first, and the server checks the plot is still in the search.
+const DSTATUS = { available: "متاحة", reserved: "محجوزة" };
+let pickId = null, pickData = null, lastRows = [];  // lastRows: the table as last loaded
+const mark = ok => `<td class="${ok ? "yes" : "no"}">`;
+
+function renderPick() {
+  const { plot: p, items } = pickData, sameCity = $("pickSameCity").checked;
+  const shown = items.filter(c => !sameCity || c.same_city);
+  $("pickNote").textContent = !items.length ? "مفيش ولا قطعة بالرقم ده في مدينتي. جرّب رقم تاني."
+    : `${items.length} قطعة بالرقم ده` + (sameCity && shown.length < items.length ? `، منهم ${shown.length} في ${p.city}` : "")
+      + ". الأخضر = نفس المدينة والرقم والمنطقة والمساحة.";
+  $("pickRows").innerHTML = shown.map(c => {
+    const fits = c.same_city && c.same_number && c.same_region && c.same_area;
+    const reserved = c.status === "reserved";
+    return `<tr class="${fits ? "fits" : ""} ${c.same_city ? "" : "other-city"}">
+      ${mark(c.same_number)}<b>${esc(c.plot)}</b></td>${mark(c.same_city)}${esc(c.city)}</td>
+      ${mark(c.same_region)}<span class="wrap">${esc(c.region)}</span></td><td>${esc(c.neighborhood || "")}</td>
+      ${mark(c.same_area)}${c.area ? esc(c.area) + " م²" : ""}</td>
+      <td><span class="pill ${esc(c.status)}">${esc(DSTATUS[c.status] || c.status || "")}</span></td><td class="muted">${esc(c.id)}</td>
+      <td><button class="${fits ? "ok" : ""}" data-link="${esc(c.id)}" data-label="${esc(c.plot)} – ${esc(c.city)} (${esc(c.area)} م²)"
+        ${reserved ? "data-reserved=1" : ""}>${reserved ? "هي دي" : "احجزها"}</button></td></tr>`;
+  }).join("") || `<tr><td colspan="8" class="muted">مفيش قطع هنا${sameCity && items.length ? ". شيل علامة \"نفس المدينة بس\"" : ""}</td></tr>`;
+}
+
+async function loadPick() {
+  $("pickRows").innerHTML = `<tr><td colspan="8" class="muted">بيدوّر في مدينتي…</td></tr>`;
+  try {
+    pickData = await api(`/api/plots/${pickId}/candidates?q=${encodeURIComponent($("pickQ").value.trim())}`);
+    renderPick();
+  } catch (err) { $("pickRows").innerHTML = `<tr><td colspan="8" class="muted">⚠️ ${esc(err.message)}</td></tr>`; }
+}
+
+async function openPick(id) {
+  pickId = id;
+  const r = lastRows.find(x => x.id === id) || {};
+  $("pickTg").innerHTML = `رسالة التليجرام: <b>${esc(r.plot)}</b> – ${esc(r.city)} | ${esc(r.sector)} | ${esc(r.block)}
+    | ${r.area ? esc(r.area) + " م²" : ""}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ""}`;
+  $("pickQ").value = r.plot || "";
+  $("pickModal").hidden = false;
+  await loadPick();
+}
+
+const closePick = () => { $("pickModal").hidden = true; pickId = pickData = null; };
+$("pickClose").onclick = closePick;
+$("pickModal").addEventListener("click", e => { if (e.target === $("pickModal")) closePick(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("pickModal").hidden && $("confirmModal").hidden) closePick(); });
+$("pickGo").onclick = loadPick;
+$("pickQ").addEventListener("keydown", e => { if (e.key === "Enter") loadPick(); });
+$("pickSameCity").onchange = () => pickData && renderPick();
+$("pickRows").addEventListener("click", async e => {
+  const b = e.target.closest("[data-link]"); if (!b) return;
+  if (!await askConfirm("القطعة دي هي الصح؟", b.dataset.reserved
+        ? `${b.dataset.label} (#${b.dataset.link}) محجوزة في مدينتي أصلاً، فالرسالة هتتربط بيها وتتعلّم "اتحدّث" من غير ما يتغيّر حاجة هناك.`
+        : `هتتحجز في مدينتي القطعة ${b.dataset.label} (#${b.dataset.link}) وتتربط بالرسالة دي.`,
+      b.dataset.reserved ? "أيوه، اربطها" : "أيوه، احجزها")) return;
+  b.disabled = true;
+  try {
+    const r = await api(`/api/plots/${pickId}/approve?dashboard_id=${encodeURIComponent(b.dataset.link)}&q=${encodeURIComponent(pickData.q)}`, "POST");
+    toast(r.status === "done" ? "✅ اتربطت واتحدّثت في مدينتي" : "⚠️ " + (r.note || "فشل"));
+    if (r.status === "done") closePick();
+  } catch (err) { toast("⚠️ " + err.message); b.disabled = false; }
+  await refresh();
+});
+
 function askConfirm(title, msg, okLabel = "أيوه") {
   const m = $("confirmModal");
   $("confirmTitle").textContent = title;
@@ -372,9 +477,20 @@ $("unparsedList").addEventListener("click", async e => {
   catch (err) { toast("⚠️ " + err.message); }
   await refresh();
 });
+$("missingText").addEventListener("click", async e => {
+  const n = e.target.dataset.gap; if (!n) return;
+  e.target.disabled = true;
+  try {
+    await api(`/api/gaps/${state.today}/${n}/dismiss`, "POST");
+    toast(`اتخفى العداد ${n}. تقدر ترجّعه من صفحة "رسايل مااتقرتش"`, false);
+  } catch (err) { toast("⚠️ " + err.message, false); e.target.disabled = false; }
+  await refresh();
+});
+
 $("refetchBtn").onclick = async () => {
   $("refetchBtn").disabled = true;
-  try { const r = await api("/api/listener/refetch-today", "POST"); toast(r.added ? `✅ رجعت ${r.added} رسالة ناقصة` : "مفيش رسايل ناقصة في القناة نفسها"); }
+  try { const r = await api("/api/listener/refetch-today", "POST"); toast(r.added ? `✅ رجعت ${r.added} رسالة ناقصة`
+    : "مفيش رسايل ناقصة في القناة نفسها، يعني القناة نطّت العداد ده. اخفيه بالـ ✕ اللي جنبه", false); }
   catch (err) { toast("⚠️ " + err.message); }
   $("refetchBtn").disabled = false;
   await refresh();

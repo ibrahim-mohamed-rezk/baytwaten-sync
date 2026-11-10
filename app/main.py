@@ -53,16 +53,16 @@ async def _search(number: str, cached: bool) -> list[dict]:
     return rows
 
 
-async def find_target(plot: dict, force_id: str | None = None,
-                      cached: bool = False) -> tuple[dict | None, bool, dict | None, str | None, list[dict]]:
+async def find_target(plot: dict, force_id: str | None = None, cached: bool = False,
+                      q: str | None = None) -> tuple[dict | None, bool, dict | None, str | None, list[dict]]:
     """Read-only lookup of the dashboard plot for a Telegram row.
 
     Returns (target, confident, suggestion, reason, choices). target is set only for a confident single match
     (or force_id); suggestion is the lone candidate in a differently named region; reason says why
     there's no target; choices are the candidates when several fit equally (the user picks one).
-    Network/auth errors propagate.
+    q searches another number than the message's (the user's own pick). Network/auth errors propagate.
     """
-    found = await _search(plot["plot"], cached)
+    found = await _search(q or plot["plot"], cached)
     if force_id:
         target = next((c for c in found if c["id"] == force_id), None)
         if not target:
@@ -89,7 +89,7 @@ def _mark_unsure(plot: dict, c: dict) -> None:
     why = []
     if not dashboard.area_matches(c, plot):
         why.append(f"المساحة في الداشبورد {c['area']}م² وفي التليجرام {plot['area']:g}م²")
-    if normalize(c["region"]) != normalize(plot["sector"]):
+    if not dashboard.region_ok(c["region"], plot):
         why.append(f"المنطقة في الداشبورد اسمها \"{c['region']}\" ({c['area']}م²)")
     db.update_plot(plot["id"], status="failed", suggest_id=c["id"], suggest_region=c["region"],
                    note=f"القطعة #{c['id']} ({c['plot']}): " + "، و".join(why)
@@ -97,7 +97,7 @@ def _mark_unsure(plot: dict, c: dict) -> None:
 
 
 async def approve(plot_id: int, by: str = "manual", force_id: str | None = None,
-                  cached: bool = False) -> dict:
+                  cached: bool = False, q: str | None = None) -> dict:
     """Find the plot in the dashboard and mark it reserved.
 
     Only acts when the match is certain; anything else becomes 'failed' with a note
@@ -107,7 +107,7 @@ async def approve(plot_id: int, by: str = "manual", force_id: str | None = None,
     if plot["status"] == "done":
         return plot
     try:
-        target, _, c, reason, choices = await find_target(plot, force_id, cached)
+        target, _, c, reason, choices = await find_target(plot, force_id, cached, q)
         if choices:
             db.update_plot(plot_id, status="failed", note=reason, choices=_choices_json(choices),
                            suggest_id=None, suggest_region=None)
@@ -371,7 +371,12 @@ async def on_new_plot(plot_id: int):
     enqueue(plot_id, "new")
 
 
-listener = Listener(on_new_plot=on_new_plot)
+async def on_old_plot(plot_id: int):
+    """A past day's message read back later: only the read-only check, never a reservation (even in auto mode)."""
+    enqueue(plot_id, "verify")
+
+
+listener = Listener(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
 
 
 @asynccontextmanager
@@ -448,14 +453,43 @@ def plots(status: str | None = None, day: str | None = None, search: str | None 
     return db.q(sql + " ORDER BY msg_id DESC LIMIT 5000", args)  # the panel sorts them itself
 
 
+@app.get("/api/plots/{plot_id}/candidates")
+async def candidates(plot_id: int, q: str | None = None):
+    """READ-ONLY: every dashboard plot for this number (or the user's own search `q`), for picking by hand.
+    Each says how it compares with the Telegram row; the likeliest come first."""
+    plot = _get_plot(plot_id)
+    try:
+        found = await dashboard.search((q or plot["plot"]).strip())
+    except dashboard.NotConfigured as e:
+        raise HTTPException(409, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"مش قادر أوصل للداشبورد: {e}")
+    alias = db.get_region_alias(plot["city"], plot["sector"])
+    out = []
+    for c in found:
+        same_city = normalize(c["city"]) == normalize(plot["city"])
+        number = dashboard.same_number_loose(c["plot"], plot["plot"], plot["block"])
+        region = dashboard.region_ok(c["region"], plot, alias)
+        area = bool(c.get("area") and plot.get("area")) and abs(c["area"] - plot["area"]) < 1
+        out.append({**c, "same_city": same_city, "same_number": number, "same_region": region, "same_area": area})
+    out.sort(key=lambda c: (-c["same_city"], -c["same_number"], -c["same_region"], -c["same_area"],
+                            abs((c.get("area") or 0) - (plot.get("area") or 0))))
+    return {"plot": plot, "q": q or plot["plot"], "items": out}
+
+
 @app.post("/api/plots/{plot_id}/approve")
-async def approve_one(plot_id: int, dashboard_id: str | None = None):
-    """dashboard_id: the candidate the user picked, among the row's saved choices only."""
+async def approve_one(plot_id: int, dashboard_id: str | None = None, q: str | None = None):
+    """dashboard_id: the dashboard plot the user picked (a saved choice, or from the "اختار من مدينتي" list,
+    searched by q). It must still be in a fresh search, so a stale page can't reserve something else."""
     if dashboard_id:
-        offered = {c["id"] for c in json.loads(_get_plot(plot_id)["choices"] or "[]")}
-        if dashboard_id not in offered:
-            raise HTTPException(409, "القطعة دي مش من الاختيارات. اعمل تحديث للصفحة وجرّب تاني")
-    return await approve(plot_id, force_id=dashboard_id)
+        try:
+            found = await dashboard.search((q or _get_plot(plot_id)["plot"]).strip())
+        except Exception as e:
+            raise HTTPException(502, f"مش قادر أوصل للداشبورد: {e}")
+        if dashboard_id not in {c["id"] for c in found}:
+            raise HTTPException(409, "القطعة دي مش في نتايج البحث. اعمل تحديث للصفحة وجرّب تاني")
+        db.log("manual_pick", plot_id, f"#{dashboard_id} (q={q or ''})")
+    return await approve(plot_id, force_id=dashboard_id, q=q)
 
 
 @app.post("/api/plots/{plot_id}/link-region")
@@ -487,7 +521,7 @@ async def link_region(plot_id: int):
         db.log("link_region_stale", plot_id,
                f"saved #{plot['suggest_id']}, now #{(c or target or {}).get('id')}")
         raise HTTPException(409, "الاقتراح اتغيّر بعد تحديث المطابقة. راجع القطعة تاني قبل ما تربط")
-    if normalize(c["region"]) != normalize(plot["sector"]):  # area-only differences teach no alias
+    if not dashboard.region_ok(c["region"], plot):  # area-only differences teach no alias
         db.set_region_alias(plot["city"], plot["sector"], c["region"])
         db.log("link_region", plot_id, f"{plot['sector']} -> {c['region']}")
     return await approve(plot_id, force_id=c["id"])
@@ -616,6 +650,44 @@ async def unparsed_list(day: str | None = None):
         u["reason"] = why_unparsed(u["text"])
         u["counter"] = (c := re.search(r"اجمالي\s*اليوم\s*:?\s*(\d+)", u["text"].translate(_AR_NORMALIZE))) and int(c[1])
     return {"items": items, "live": bool(live)}
+
+
+@app.get("/api/gaps")
+def gap_list():
+    return {"items": db.gaps(), "today": datetime.now(db.TZ).date().isoformat()}
+
+
+@app.post("/api/gaps/{day}/{counter}/{action}")
+def gap_action(day: str, counter: str, action: str):
+    """✕ on a counter gap: hidden from the panel's alert and no longer resynced for. restore undoes it.
+    counter "all" = every gap of that day."""
+    if action not in ("dismiss", "restore") or not re.fullmatch(r"\d{4}-\d\d-\d\d", day):
+        raise HTTPException(404)
+    if counter == "all":
+        counters = db.missing_day_counts(day, include_dismissed=True)
+    elif counter.isdigit():
+        counters = [int(counter)]
+    else:
+        raise HTTPException(404)
+    for n in counters:
+        db.dismiss_gap(day, n, hide=action == "dismiss")
+    return {"ok": True, "count": len(counters)}
+
+
+@app.post("/api/gaps/{day}/refetch")
+async def gap_refetch(day: str):
+    """Re-read that whole day from the channel, to bring back the messages behind its gaps."""
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", day):
+        raise HTTPException(404)
+    try:
+        r = await listener.refetch_day(day)
+    except Exception as e:
+        raise HTTPException(502, f"مش قادر أقرا القناة: {e}")
+    missing = db.missing_day_counts(day, include_dismissed=True)
+    # a number that IS in the channel but still missing here is a message whose layout we can't read
+    return {"added": r["added"], "read": r["read"], "missing": missing,
+            "in_channel": [n for n in missing if n in r["counters"]],
+            "not_in_channel": [n for n in missing if n not in r["counters"]]}
 
 
 @app.post("/api/unparsed/{msg_id}/{action}")

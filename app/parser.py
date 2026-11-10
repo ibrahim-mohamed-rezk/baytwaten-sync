@@ -1,5 +1,6 @@
 """Parse 'تم حجز قطعة' messages from the Bayt Al-Watan channel."""
 import re
+import unicodedata
 
 HEADER = "تم حجز قطعة"
 
@@ -10,14 +11,16 @@ _AR_NORMALIZE = str.maketrans({
     "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
     "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
 })
-_DIACRITICS = re.compile(r"[ً-ْ]")
+# harakat (U+064B-0652), the combining hamza/madda marks (U+0653-065F) and superscript alef (U+0670)
+_DIACRITICS = re.compile(r"[\u064b-\u065f\u0670]")
 
 
 def normalize(s: str | None) -> str:
     """Normalize Arabic text so 'القاهرة الجديدة' == 'القاهره الجديده'."""
     if not s:
         return ""
-    s = _DIACRITICS.sub("", s).translate(_AR_NORMALIZE)
+    # NFC first: madinty writes "حدائق" as ي + combining hamza (U+064A U+0654), Telegram as one ئ (U+0626)
+    s = _DIACRITICS.sub("", unicodedata.normalize("NFC", s)).translate(_AR_NORMALIZE)
     s = re.sub(r"[()\-–_|,،.]", " ", s)
     return re.sub(r"\s+", " ", s).strip().lower()
 
@@ -63,6 +66,12 @@ def parse_reservation(text: str) -> dict | None:
         "project_total": int(total) if total else None,
         "updated_at": _search(r"تاريخ التحديث\s*:\s*(.+)", text),
     }
+
+
+def day_counter(text: str | None) -> int | None:
+    """The "إجمالي اليوم" number of any message, parsed or not ("(إجمالي اليوم : 122 – 41% من الهدف)" -> 122)."""
+    m = re.search(r"اجمالي اليوم\s*:?\s*(\d+)", (text or "").translate(_AR_NORMALIZE))
+    return int(m.group(1)) if m else None
 
 
 def why_unparsed(text: str | None) -> str:

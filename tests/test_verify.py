@@ -178,11 +178,17 @@ async def test_choices_and_refresh_failed():
     assert len(fake.POSTS) == posts, "refresh_failed never reserves"
     assert await main.refresh_failed() == 0, "nothing changed -> rows left alone"
 
-    try:  # only one of the offered choices can be picked
+    # the "اختار من مدينتي" list: every plot with that number, the likeliest first, read-only
+    c = await main.candidates(p)
+    assert [x["id"] for x in c["items"][:2]] == ["8801", "8802"] and c["items"][0]["same_area"], c
+    assert len(fake.POSTS) == posts
+
+    try:  # a plot that isn't in the search results can't be picked (stale page)
         await main.approve_one(p, dashboard_id="9414")
-        raise AssertionError("a plot that wasn't offered must be refused")
+        raise AssertionError("a plot that isn't in the search must be refused")
     except HTTPException as e:
         assert e.status_code == 409
+    assert row(p)["status"] == "failed" and len(fake.POSTS) == posts
     r = await main.approve_one(p, dashboard_id="8802")
     assert (r["status"], r["dashboard_id"], r["choices"]) == ("done", "8802", None), r
     assert fake.POSTS[-1] == "8802" and fake.PLOTS["8801"]["status"] == "available"

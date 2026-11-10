@@ -2,7 +2,7 @@
 import asyncio
 import logging
 import os
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from time import monotonic
 
 from telethon import TelegramClient, events
@@ -11,7 +11,7 @@ from telethon.tl.types import ChatInviteAlready
 
 from . import db
 from .notify import notify
-from .parser import parse_reservation, plot_key
+from .parser import day_counter, parse_reservation, plot_key
 
 log = logging.getLogger("listener")
 RESYNC_EVERY = 120     # seconds between periodic resyncs of the latest messages
@@ -45,13 +45,14 @@ def _today_utc() -> datetime:
 
 
 class Listener:
-    def __init__(self, on_new_plot=None):
+    def __init__(self, on_new_plot=None, on_old_plot=None):
         self.client: TelegramClient | None = None
         self.channel = None
         self.running = False
         self.error: str | None = None
         self.last_message_at: str | None = None
         self.on_new_plot = on_new_plot  # async callback(plot_id), used for auto mode
+        self.on_old_plot = on_old_plot  # same, for messages of a past day read back later: check only, never reserve
         self._lock = asyncio.Lock()
         self._resync_task: asyncio.Task | None = None
         self._last_resync = 0.0
@@ -67,7 +68,7 @@ class Listener:
             self.channel = await resolve_channel(self.client, os.environ["TG_CHANNEL"])
             db.set_setting("tg_channel_id", self.channel.id)  # for "open in Telegram" links, also while stopped
 
-    async def save_message(self, msg) -> int | None:
+    async def save_message(self, msg, old: bool = False) -> int | None:
         if not msg.message:
             return None
         r = parse_reservation(msg.message)
@@ -83,8 +84,9 @@ class Listener:
             self.last_message_at = posted
             notify("new_plot", f"قطعة جديدة: {r['city']} – رقم {r['plot']}",
                    " | ".join(filter(None, (r["sector"], r["block"], r["area"] and f"{r['area']:g} م²"))), plot_id=plot_id)
-            if self.on_new_plot:
-                await self.on_new_plot(plot_id)
+            callback = self.on_old_plot if old and self.on_old_plot else self.on_new_plot
+            if callback:
+                await callback(plot_id)
         return plot_id
 
     async def save_edit(self, msg) -> str:
@@ -133,13 +135,13 @@ class Listener:
             log.exception("failed to apply edit of message %s", event.message.id)
             db.log("error", detail=f"edit of msg {event.message.id}: {e}")
 
-    async def _save_all(self, messages) -> int:
+    async def _save_all(self, messages, old: bool = False) -> int:
         """Save messages (a list or Telethon's async iterator), oldest first. Returns how many were new."""
         if hasattr(messages, "__aiter__"):
             messages = [m async for m in messages]
         added = 0
         for msg in messages:
-            if await self.save_message(msg):
+            if await self.save_message(msg, old):
                 added += 1
         return added
 
@@ -158,6 +160,27 @@ class Listener:
         db.log("refetch_today", detail=f"recovered {added}")
         notify("recovered", f"إعادة قراية رسايل النهارده: رجعت {added} رسالة", level="success" if added else "info")
         return added
+
+    async def refetch_day(self, day: str) -> dict:
+        """Re-read every message of a past (or current) day, e.g. one the panel wasn't running for.
+        Oldest first from that day's midnight, stopping at the next midnight. Safe: inserts are deduped by msg_id.
+        Returns {added, read, counters}: counters = every daily number found in that day's channel messages,
+        parsed or not, so a gap can be told apart from a number the channel never posted."""
+        await self._ensure_connected()
+        start = datetime.combine(date.fromisoformat(day), time.min, db.TZ)
+        end = (start + timedelta(days=1)).astimezone(timezone.utc)
+        msgs = []
+        async for m in self.client.iter_messages(self.channel, reverse=True, offset_date=start.astimezone(timezone.utc)):
+            if m.date >= end:
+                break
+            msgs.append(m)
+        # a past day's plots are only checked against the dashboard, even in auto mode: weeks later a plot that is
+        # available there may have been cancelled, so reserving it now could be wrong
+        added = await self._save_all(msgs, old=day < datetime.now(db.TZ).date().isoformat())
+        db.log("refetch_day", detail=f"{day}: read {len(msgs)}, recovered {added}")
+        notify("recovered", f"إعادة قراية رسايل {day}: رجعت {added} رسالة", level="success" if added else "info")
+        counters = {n for m in msgs if (n := day_counter(m.message)) is not None}
+        return {"added": added, "read": len(msgs), "counters": counters}
 
     async def resync(self) -> int:
         """Re-read the latest RESYNC_LIMIT messages. Push updates can be missed (short disconnect, sleep),

@@ -194,6 +194,66 @@ async def test_gap_triggers_resync():
         db.missing_day_counts = real
 
 
+async def test_gap_hide_and_restore():
+    """The channel itself can skip a counter: ✕ hides that gap from the alert (and the resync trigger); restore undoes it."""
+    from app.parser import plot_key
+    day = "2031-03-03"
+    for i, n in ((900001, 10), (900002, 12), (900003, 15)):
+        r = dict(day_count=n, city="السادات", sector="x", block="", plot=str(n), area=500, features=None,
+                 down_payment=None, project_reserved=None, project_total=None)
+        db.insert_plot(i, f"{day}T10:{n:02d}:00", r, plot_key(r), "t")
+    assert db.missing_day_counts(day) == [11, 13, 14]
+    db.dismiss_gap(day, 13)
+    assert db.missing_day_counts(day) == [11, 14] and db.missing_day_counts(day, include_dismissed=True) == [11, 13, 14]
+    g = {x["counter"]: x for x in db.gaps() if x["day"] == day}
+    assert sorted(g) == [11, 13, 14] and g[13]["dismissed"] and not g[11]["dismissed"]
+    assert (g[11]["before"]["day_count"], g[11]["after"]["day_count"]) == (10, 12)
+    assert (g[13]["before"]["day_count"], g[13]["after"]["day_count"]) == (12, 15)  # 14 is missing too
+    db.dismiss_gap(day, 13, hide=False)
+    assert db.missing_day_counts(day) == [11, 13, 14]
+
+
+async def _append(lst, i):
+    lst.append(i)
+
+
+async def test_refetch_day_reads_only_that_day():
+    """A past day the panel wasn't running for: refetch_day() saves that day's messages and nothing outside it."""
+    now = datetime.now(db.TZ)
+    yesterday = (now - timedelta(days=1)).date().isoformat()
+    to_mid = (now - datetime.combine(now.date(), datetime.min.time(), db.TZ)).total_seconds() / 60
+    texts = RESERVATIONS[:3]
+    msgs = [FakeMessage(950001, texts[0], minutes_ago=to_mid + 60 * 30),  # two days ago
+            FakeMessage(950002, texts[1], minutes_ago=to_mid + 60 * 3),   # yesterday 9 PM
+            FakeMessage(950003, texts[2], minutes_ago=to_mid / 2)]        # today
+    lst = make_listener(msgs)
+    for m in msgs:
+        db.x("DELETE FROM plots WHERE msg_id=?", (m.id,))
+    new, old = [], []
+    lst.on_new_plot, lst.on_old_plot = (lambda i: _append(new, i)), (lambda i: _append(old, i))
+    r = await lst.refetch_day(yesterday)
+    assert [saved(m.id) for m in msgs] == [False, True, False]
+    assert r["read"] == 1 and r["added"] == 1, r
+    assert len(old) == 1 and not new, "a past day's plots are only checked, never auto-reserved"
+
+
+async def test_gap_counter_resets_at_the_channels_midnight():
+    """Real 2026-10-31: the channel resets its counter at 11 PM Cairo, so 122..125 then 0, 0 is two runs, not 1..121
+    missing. A gap inside a run still counts, and its neighbours come from the same run."""
+    from app.parser import day_counter, plot_key
+    day = "2031-04-04"
+    for i, (n, hh) in enumerate([(122, 21), (123, 21), (125, 21), (0, 23), (1, 23), (3, 23)]):
+        r = dict(day_count=n, city="السادات", sector="x", block="", plot=str(n), area=500, features=None,
+                 down_payment=None, project_reserved=None, project_total=None)
+        db.insert_plot(960001 + i, f"{day}T{hh}:{i:02d}:00", r, plot_key(r), "t")
+    assert db.missing_day_counts(day) == [2, 124]
+    g = {x["counter"]: x for x in db.gaps() if x["day"] == day}
+    assert (g[2]["before"]["day_count"], g[2]["after"]["day_count"]) == (1, 3)
+    assert (g[124]["before"]["day_count"], g[124]["after"]["day_count"]) == (123, 125)
+    assert day_counter("🏗 تم حجز قطعة (إجمالي اليوم : 122 – 41% من الهدف)") == 122
+    assert day_counter("🏗 تم حجز 1 قطعة (إجمالي اليوم : 62)") == 62 and day_counter("كيفية تسجيل الدخول") is None
+
+
 async def run():
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

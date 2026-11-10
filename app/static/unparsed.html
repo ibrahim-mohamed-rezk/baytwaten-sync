@@ -45,9 +45,10 @@
 
 <script src="/static/shell.js"></script>
 <script>
-const TABS = [["open", "محتاجة نظرة"], ["hidden", "اتخفت"], ["saved", "اتسجلت بعد كده"], ["all", "الكل"]];
+const TABS = [["open", "محتاجة نظرة"], ["hidden", "اتخفت"], ["saved", "اتسجلت بعد كده"], ["all", "الكل"],
+              ["gaps", "🔢 عدادات ناقصة"]];
 const stateOf = u => u.plot ? "saved" : u.dismissed ? "hidden" : "open";
-let tab = "open", items = [];
+let tab = "open", items = [], gapItems = [];
 
 function dayLabel(d) {
   const iso = x => x.toLocaleDateString("en-CA");
@@ -56,10 +57,13 @@ function dayLabel(d) {
 const when = iso => iso ? `${iso.slice(0, 10) === new Date().toLocaleDateString("en-CA") ? "" : iso.slice(0, 10) + " "}${t12(iso)}` : "";
 
 function render() {
-  const n = { open: 0, hidden: 0, saved: 0, all: items.length };
+  const openGaps = gapItems.filter(g => !g.dismissed).length;
+  const n = { open: 0, hidden: 0, saved: 0, all: items.length,
+              gaps: openGaps ? `${openGaps} مفتوح من ${gapItems.length}` : gapItems.length };
   items.forEach(u => n[stateOf(u)]++);
   $("tabs").innerHTML = TABS.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "active" : ""}">${l} (${n[k]})</button>`).join("");
   $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.k; setParam("tab", tab, "open"); render(); });
+  if (tab === "gaps") return renderGaps();
 
   const shown = items.filter(u => tab === "all" || stateOf(u) === tab);
   if (!shown.length) {
@@ -98,14 +102,87 @@ function render() {
   $("list").innerHTML = html;
 }
 
+// Gaps in the channel's daily counter: a number between two messages that never came. Usually a message we missed
+// ("هات الرسايل الناقصة" brings it back); if the channel itself skipped it, hide it with ✕.
+const near = (m, label) => m ? `<span>${label}: <b>#${m.day_count}</b> ${esc(m.city)} – ${esc(m.plot)} (${esc(t12(m.posted_at))})
+  ${tgLink(m.msg_id) ? `<a class="link" href="${tgLink(m.msg_id)}">✈️ افتحها</a>` : ""}</span>` : "";
+
+// "1, 2, 3, 7" -> "1–3، 7"
+function ranges(ns) {
+  const out = [];
+  for (const n of ns) {
+    const last = out[out.length - 1];
+    if (last && n === last[1] + 1) last[1] = n; else out.push([n, n]);
+  }
+  return out.map(([a, b]) => a === b ? a : `${a}–${b}`).join("، ");
+}
+
+function renderGaps() {
+  if (!gapItems.length) { $("list").innerHTML = `<div class="card empty">✅ مفيش عدادات ناقصة في أي يوم</div>`; return; }
+  const days = [];
+  for (const g of gapItems) {
+    if (days[days.length - 1]?.day !== g.day) days.push({ day: g.day, items: [] });
+    days[days.length - 1].items.push(g);
+  }
+  let html = `<p class="muted">العداد "إجمالي اليوم" بيزيد واحد مع كل رسالة. الرقم الناقص يعني رسالة ماوصلتناش (زي لو اللوحة
+    كانت مقفولة اليوم ده)، أو القناة نفسها نطّته. دوس "هات رسايل اليوم ده"؛ لو مارجعش حاجة يبقى القناة نطّته، فاخفيه.</p>`;
+  for (const { day, items: gs } of days) {
+    gs.sort((a, b) => a.counter - b.counter);
+    const open = gs.filter(g => !g.dismissed), hidden = gs.length - open.length;
+    html += `<div class="card msg ${open.length ? "" : "st-hidden"}">
+      <div class="msg-head"><span class="id">${esc(dayLabel(day))}</span>
+        <span class="chip ${open.length ? "red" : "gray"}">${open.length} ناقص${hidden ? ` · ${hidden} مخفي` : ""}</span>
+        <div class="actions">
+          <button data-refetch="${day}" title="بيقرا كل رسايل اليوم ده من القناة تاني، ومش هيكرر اللي اتسجل">🔁 هات رسايل اليوم ده</button>
+          ${open.length ? `<button data-gap="dismiss" data-day="${day}" data-n="all">✕ اخفي الكل</button>`
+                        : `<button data-gap="restore" data-day="${day}" data-n="all">↩ رجّع الكل</button>`}
+        </div>
+      </div>
+      ${open.length ? `<div class="note"><b>الناقص:</b> ${ranges(open.map(g => g.counter))}</div>` : ""}
+      ${gs.length <= 12 ? `<div class="facts" style="flex-direction:column; gap:8px">${gs.map(g => `<div>
+          <b>العداد ${g.counter}</b> ${g.dismissed ? `<span class="chip gray">مخفي</span>` : ""}
+          ${g.dismissed ? `<button data-gap="restore" data-day="${day}" data-n="${g.counter}">↩</button>`
+                        : `<button data-gap="dismiss" data-day="${day}" data-n="${g.counter}" title="اخفي العداد ده">✕</button>`}
+          ${near(g.before, " اللي قبله")} ${near(g.after, " · اللي بعده")}</div>`).join("")}</div>` : ""}
+      <div style="height:12px"></div>
+    </div>`;
+  }
+  $("list").innerHTML = html;
+}
+
 async function load() {
-  const r = await api("/api/unparsed");
+  const [r, g] = await Promise.all([api("/api/unparsed"), api("/api/gaps")]);
+  gapItems = g.items;
   items = r.items;
   $("liveNote").textContent = r.live ? "النصوص والمواعيد متحدّثة من القناة دلوقتي" : "القناة مش متوصلة، فده النص المتسجل عندنا";
   render();
 }
 
 $("list").addEventListener("click", async e => {
+  const { gap, day, n, refetch } = e.target.dataset;
+  if (refetch) {
+    e.target.disabled = true; e.target.textContent = "بيقرا القناة…";
+    try {
+      const r = await api(`/api/gaps/${refetch}/refetch`, "POST");
+      const parts = [r.added ? `✅ رجعت ${r.added} رسالة` : `قريت ${r.read} رسالة ومفيش جديد`];
+      if (r.not_in_channel.length) parts.push(`${ranges(r.not_in_channel)} مش موجودة في القناة أصلاً (القناة نطّتها أو كررت رقم)، اخفيها`);
+      if (r.in_channel.length) parts.push(`${ranges(r.in_channel)} موجودة في القناة بس شكلها مختلف، شوفها في "محتاجة نظرة"`);
+      if (!r.missing.length) parts.push("ومبقاش فيه أرقام ناقصة");
+      toast(parts.join(". "), false);
+    } catch (err) { toast("⚠️ " + err.message, false); }
+    await load();
+    return Shell.refresh().catch(() => {});
+  }
+  if (gap) {
+    e.target.disabled = true;
+    try {
+      await api(`/api/gaps/${day}/${n}/${gap}`, "POST");
+      const what = n === "all" ? "كل عدادات اليوم ده" : `العداد ${n}`;
+      toast(gap === "dismiss" ? `اتخفى ${what} من اللوحة` : `رجع ${what} للوحة`, false);
+    } catch (err) { toast("⚠️ " + err.message, false); }
+    await load();
+    return Shell.refresh().catch(() => {});
+  }
   const { a, id } = e.target.dataset; if (!a) return;
   e.target.disabled = true;
   try {

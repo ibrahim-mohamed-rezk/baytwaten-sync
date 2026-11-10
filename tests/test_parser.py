@@ -39,6 +39,9 @@ def test_counter_67():
 
 def test_normalize():
     assert normalize("القاهرة الجديدة") == normalize("القاهره الجديده")
+    # madinty's "حدائق العاشر" uses ي + combining hamza (U+0654); Telegram uses the single letter ئ
+    assert normalize("حدائق العاشر") == normalize("حدائق العاشر")
+    assert normalize("أسوان") == normalize("أسوان")  # ا + hamza = أ
     assert normalize("الامتداد الجنوبى بالقرب من ديستركت 5") == normalize("الامتداد الجنوبي بالقرب من ديستركت ٥")
 
 
@@ -207,6 +210,56 @@ def test_match_region_inside_block():
     assert [c["id"] for c in pool] == ["113"] and confident, pool
     tg["block"] = "منطقة 350 فدان - شمال الحى السياحى - منطقة (2)"  # a part that isn't the region -> unsure
     assert not match(tg, rows)[1]
+
+
+def test_match_ordinal_neighborhood():
+    """Real أسيوط الجديدة rows (2026-11-10): block "المجاورة الرابعة" (a word, not a digit) and 🏘
+    "الحى السادس مجاورة (4-5)"; madinty has "37-4" in "الحى السادس - المجاورة 4 - 5"."""
+    region = "الحى السادس - المجاورة 4 - 5"
+    rows = [{"id": i, "plot": p, "city": "اسيوط الجديدة", "region": r, "neighborhood": n, "area": a, "status": "available"}
+            for i, p, r, n, a in [(16942, "37-5", region, "المجاورة 5", 546.0),
+                                  (17279, "237-4", region, "المجاورة 4", 546.0),
+                                  (17079, "37-4", region, "المجاورة 4", 546.0),
+                                  (21900, "373B", "التوسعات الشمالية", "المجاورة B", 521.3),
+                                  (16927, "22-5", region, "المجاورة 5", 528.6),
+                                  (17027, "122-5", region, "المجاورة 5", 527.7)]]
+    tg = {"city": "أسيوط الجديدة", "sector": "الحى السادس مجاورة (4-5)", "block": "المجاورة الرابعة",
+          "plot": "37", "area": 546}
+    pool, confident = match(tg, rows)
+    assert [c["id"] for c in pool] == [17079] and confident, pool
+    tg.update(block="المجاورة الخامسة", plot="22", area=529)
+    pool, confident = match(tg, rows)
+    assert [c["id"] for c in pool] == [16927] and confident, pool
+    tg.update(block="المجاورة الخامسة", plot="37", area=546)
+    assert [c["id"] for c in match(tg, rows)[0]] == [16942]
+    from app.dashboard import _key
+    assert _key("الحى السادس مجاورة (4-5)") == _key(region) == "الحي السادس مجاوره 4 5"
+    assert _key("المنطقة الشمالية") == "منطقه الشماليه"  # non-ordinal words are kept
+
+
+def test_match_letter_suffix_by_area():
+    """Real أكتوبر الجديدة rows (2026-11-10): Telegram names no neighborhood ("154", block "منطقة عمرانى 2 - الحى الثانى"),
+    madinty has 154A/154B; only the area tells them apart. The region is 🏘 + the block's last part."""
+    region = "منطقة عمرانى 2 جنوب طريق الواحات - الحي الثاني"
+    rows = [{"id": i, "plot": p, "city": "اكتوبر الجديدة", "region": r, "neighborhood": n, "area": a, "status": "available"}
+            for i, p, r, n, a in [(4222, "154", "الاب تاون", "", 623.3), (18230, "154A", region, "المجاورة A", 743.9),
+                                  (18867, "154B", region, "المجاورة B", 500.0), (19043, "330B", region, "المجاورة B", 638.5),
+                                  (18406, "330A", region, "المجاورة A", 537.5)]]
+    tg = {"city": "أكتوبر الجديدة", "sector": "منطقة عمرانى 2 جنوب طريق الواحات", "plot": "154", "area": 744,
+          "block": "منطقة عمرانى 2 - الحى الثانى"}
+    pool, confident = match(tg, rows)
+    assert [c["id"] for c in pool] == [18230] and confident, pool
+    tg["area"] = None  # a guessed suffix with no area is never confident
+    assert not match(tg, rows)[1]
+    # 330: the block doesn't say "الحى الثانى", so the region isn't proven: a suggestion only
+    tg.update(plot="330", area=638, block="منطقة عمرانى 2 جنوب طريق الواحات")
+    pool, confident = match(tg, rows)
+    assert [c["id"] for c in pool] == [19043] and not confident, pool
+    # ...unless the user linked that region before ("اربط وحدّث")
+    assert match(tg, rows, region)[1]
+    # a block that names a neighborhood never takes another letter
+    tg.update(plot="154", area=744, block="منطقة عمرانى 2 - الحى الثانى - المجاورة B")
+    assert [c["id"] for c in match(tg, rows)[0]] != [18230]
 
 
 def test_dashboard_page():

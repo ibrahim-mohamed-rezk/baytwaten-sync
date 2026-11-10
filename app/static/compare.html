@@ -121,6 +121,11 @@ function render(r) {
           [r.likely.length, "محتاجة نظرة"], [wrong, "من غير رسالة"]])}
     </div>
     ${verdict}
+    ${r.telegram < r.dashboard ? `<div class="card verdict"><span class="big">📥</span><div>
+      <h2>${r.telegram ? `التليجرام فيه ${r.telegram} بس ومدينتي ${r.dashboard}` : "مفيش ولا رسالة متسجلة عندنا لليوم ده"}</h2>
+      <p>لو اللوحة ماكانتش شغالة اليوم ده، رسايله لسه في القناة. هاتها وهتتراجع مع مدينتي بس، من غير ما يتحجز حاجة.
+        بعد ما "بيراجع…" اللي فوق يخلص، دوس "قارن تاني".</p>
+      <p style="margin-top:8px"><button class="primary" id="fetchDay">📥 هات رسايل اليوم ده من التليجرام</button></p></div></div>` : ""}
     ${group("red", "❌ محجوزة في مدينتي ومفيش لها رسالة في التليجرام",
         "حد حجزها بإيده في مدينتي أو بالغلط. افتحها في مدينتي واتأكد.", r.wrong, dashTable(r.wrong, day, false), true)}
     ${group("amber", "🔎 غالباً تبع قطعة اتعلّمت \"تم يدوي\"",
@@ -159,6 +164,17 @@ $("prevDay").onclick = () => shiftDay(-1);
 $("nextDay").onclick = () => shiftDay(1);
 $("todayBtn").onclick = () => { $("day").value = Shell.state.today; run(); };
 $("runBtn").onclick = run;
+$("result").addEventListener("click", async e => {
+  if (e.target.id !== "fetchDay") return;
+  const day = $("day").value, b = e.target;
+  b.disabled = true; b.textContent = "بيقرا القناة…";
+  try {
+    const r = await api(`/api/gaps/${day}/refetch`, "POST");
+    toast(r.added ? `✅ رجعت ${r.added} رسالة من ${day}. بتتراجع مع مدينتي دلوقتي (من غير حجز)`
+                  : `قريت ${r.read} رسالة من ${day} ومفيش جديد`, false);
+  } catch (err) { toast("⚠️ " + err.message, false); }
+  await run();
+});
 $("day").onchange = run;
 
 Shell.refresh().then(s => {
