@@ -31,6 +31,7 @@ _msg_ids = itertools.count(1)
 def use_dashboard(transport: httpx.AsyncBaseTransport):
     dashboard._client = httpx.AsyncClient(transport=transport, base_url="http://fake", follow_redirects=True)
     dashboard._csrf = None
+    dashboard._zones = None
     main._search_cache.clear()
 
 
@@ -183,15 +184,48 @@ async def test_choices_and_refresh_failed():
     assert [x["id"] for x in c["items"][:2]] == ["8801", "8802"] and c["items"][0]["same_area"], c
     assert len(fake.POSTS) == posts
 
-    try:  # a plot that isn't in the search results can't be picked (stale page)
-        await main.approve_one(p, dashboard_id="9414")
-        raise AssertionError("a plot that isn't in the search must be refused")
+    try:  # a plot that no longer exists can't be picked (stale page)
+        await main.approve_one(p, dashboard_id="999999")
+        raise AssertionError("a missing plot must be refused")
     except HTTPException as e:
         assert e.status_code == 409
     assert row(p)["status"] == "failed" and len(fake.POSTS) == posts
-    r = await main.approve_one(p, dashboard_id="8802")
+    assert await dashboard.search("not-the-plot") == []
+    r = await main.approve_one(p, dashboard_id="8802", q="not-the-plot")
     assert (r["status"], r["dashboard_id"], r["choices"]) == ("done", "8802", None), r
     assert fake.POSTS[-1] == "8802" and fake.PLOTS["8801"]["status"] == "available"
+
+
+async def test_candidates_region_and_id():
+    use_dashboard(httpx.ASGITransport(app=fake.app))
+    p = add_plot("العبور الجديدة", "الحى 24 -منطقة TJ", "271", 500)
+    posts = list(fake.POSTS)
+    zones = await dashboard.zones()
+    assert {z["id"] for z in zones} == {"1", "2", "3", "4", "5"}, zones
+    label = next(z["label"] for z in zones if z["id"] == "2")
+    assert (await main.dashboard_zones())["zones"] == zones
+    assert await dashboard.plot_ref("7002") == ("38", "4")
+    old = dashboard.PER_PAGE, dashboard.MAX_PAGES
+    dashboard.PER_PAGE = dashboard.MAX_PAGES = 1
+    try:  # 7001 is the first global hit for 38; 7002 must be found in its own zone.
+        assert (await dashboard.get_plot("7002"))["id"] == "7002"
+    finally:
+        dashboard.PER_PAGE, dashboard.MAX_PAGES = old
+    assert await dashboard.get_plot("999999") is None
+
+    c = await main.candidates(p, q="7", region=label, dashboard_id=None)
+    assert {x["id"] for x in c["items"]} == {"8905", "8909"} and c["zones"] == [label], c
+    c = await main.candidates(p, q="", region="الحى 24", dashboard_id=None)
+    assert {x["id"] for x in c["items"]} == {"8905", "8908", "8909"} and c["q"] == "", c
+    c = await main.candidates(p, q=None, region=label, dashboard_id=None)
+    assert len(c["items"]) == 3 and c["q"] == "", c
+    c = await main.candidates(p, q="wrong", region="unknown", dashboard_id="7002")
+    assert [x["id"] for x in c["items"]] == ["7002"] and c["zones"] == [], c
+    c = await main.candidates(p, q=None, region=None, dashboard_id="999999")
+    assert c["items"] == [], c
+    c = await main.candidates(p, q=None, region="unknown", dashboard_id=None)
+    assert c["items"] == [] and c["zones"] == [], c
+    assert fake.POSTS == posts, "picker searches must never send update-status"
 
 
 async def test_compare_day():

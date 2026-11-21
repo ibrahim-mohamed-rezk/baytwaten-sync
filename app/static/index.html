@@ -60,6 +60,7 @@
   .pick-tg { background:var(--soft); border-radius:10px; padding:10px 14px; font-size:14px; margin-bottom:12px; }
   .pick-tg b { font-size:16px; }
   .pick-search { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  #pickId { width:100px; }
   .pick-list { overflow:auto; border:1px solid var(--line); border-radius:10px; }
   .pick-list tr.fits { background:#f0fdf4; }
   .pick-list tr.other-city { opacity:.55; }
@@ -117,6 +118,9 @@
     <div class="pick-tg" id="pickTg"></div>
     <div class="pick-search">
       <input type="search" id="pickQ" placeholder="رقم القطعة في مدينتي">
+      <input type="search" id="pickRegion" placeholder="المنطقة في مدينتي" list="pickZones">
+      <datalist id="pickZones"></datalist>
+      <input type="search" id="pickId" placeholder="#مدينتي" inputmode="numeric">
       <button id="pickGo">بحث</button>
       <label><input type="checkbox" id="pickSameCity" checked> نفس المدينة بس</label>
       <span class="grow"></span>
@@ -355,14 +359,19 @@ $("approveAll").onclick = async () => {
 // the message, and a button to link it. Reserving asks first, and the server checks the plot is still in the search.
 const DSTATUS = { available: "متاحة", reserved: "محجوزة" };
 let pickId = null, pickData = null, lastRows = [];  // lastRows: the table as last loaded
+let pickZonesLoaded = false;
 const mark = ok => `<td class="${ok ? "yes" : "no"}">`;
 
 function renderPick() {
   const { plot: p, items } = pickData, sameCity = $("pickSameCity").checked;
   const shown = items.filter(c => !sameCity || c.same_city);
-  $("pickNote").textContent = !items.length ? "مفيش ولا قطعة بالرقم ده في مدينتي. جرّب رقم تاني."
-    : `${items.length} قطعة بالرقم ده` + (sameCity && shown.length < items.length ? `، منهم ${shown.length} في ${p.city}` : "")
-      + ". الأخضر = نفس المدينة والرقم والمنطقة والمساحة.";
+  const { searchRegion, searchId, zones } = pickData;
+  const scope = searchRegion ? ` في ${zones.join("، ") || searchRegion}` : " في مدينتي";
+  $("pickNote").textContent = searchId ? (items.length ? `القطعة #${searchId}` : "مفيش قطعة بالرقم ده في مدينتي")
+    : searchRegion && !zones.length ? "مفيش منطقة بالاسم ده في مدينتي"
+    : `${items.length ? items.length + " قطعة" : "مفيش قطع"}${pickData.q ? " بالرقم ده" : ""}${scope}`;
+  if (items.length) $("pickNote").textContent += (sameCity && shown.length < items.length ? `، منهم ${shown.length} في ${p.city}` : "")
+    + ". الأخضر = نفس المدينة والرقم والمنطقة والمساحة.";
   $("pickRows").innerHTML = shown.map(c => {
     const fits = c.same_city && c.same_number && c.same_region && c.same_area;
     const reserved = c.status === "reserved";
@@ -371,7 +380,7 @@ function renderPick() {
       ${mark(c.same_region)}<span class="wrap">${esc(c.region)}</span></td><td>${esc(c.neighborhood || "")}</td>
       ${mark(c.same_area)}${c.area ? esc(c.area) + " م²" : ""}</td>
       <td><span class="pill ${esc(c.status)}">${esc(DSTATUS[c.status] || c.status || "")}</span></td><td class="muted">${esc(c.id)}</td>
-      <td><button class="${fits ? "ok" : ""}" data-link="${esc(c.id)}" data-label="${esc(c.plot)} – ${esc(c.city)} (${esc(c.area)} م²)"
+      <td><button class="${fits ? "ok" : ""}" data-link="${esc(c.id)}" data-q="${esc(c.plot)}" data-label="${esc(c.plot)} – ${esc(c.city)} (${esc(c.area)} م²)"
         ${reserved ? "data-reserved=1" : ""}>${reserved ? "هي دي" : "احجزها"}</button></td></tr>`;
   }).join("") || `<tr><td colspan="8" class="muted">مفيش قطع هنا${sameCity && items.length ? ". شيل علامة \"نفس المدينة بس\"" : ""}</td></tr>`;
 }
@@ -379,7 +388,12 @@ function renderPick() {
 async function loadPick() {
   $("pickRows").innerHTML = `<tr><td colspan="8" class="muted">بيدوّر في مدينتي…</td></tr>`;
   try {
-    pickData = await api(`/api/plots/${pickId}/candidates?q=${encodeURIComponent($("pickQ").value.trim())}`);
+    const params = new URLSearchParams();
+    for (const [key, id] of [["q", "pickQ"], ["region", "pickRegion"], ["dashboard_id", "pickId"]]) {
+      const value = $(id).value.trim(); if (value) params.set(key, value);
+    }
+    pickData = await api(`/api/plots/${pickId}/candidates?${params}`);
+    pickData.searchRegion = params.get("region"); pickData.searchId = params.get("dashboard_id");
     renderPick();
   } catch (err) { $("pickRows").innerHTML = `<tr><td colspan="8" class="muted">⚠️ ${esc(err.message)}</td></tr>`; }
 }
@@ -390,7 +404,14 @@ async function openPick(id) {
   $("pickTg").innerHTML = `رسالة التليجرام: <b>${esc(r.plot)}</b> – ${esc(r.city)} | ${esc(r.sector)} | ${esc(r.block)}
     | ${r.area ? esc(r.area) + " م²" : ""}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ""}`;
   $("pickQ").value = r.plot || "";
+  $("pickRegion").value = $("pickId").value = "";
   $("pickModal").hidden = false;
+  if (!pickZonesLoaded) {
+    pickZonesLoaded = true;
+    api("/api/dashboard/zones").then(r => {
+      $("pickZones").innerHTML = r.zones.map(z => `<option value="${esc(z.label)}"></option>`).join("");
+    }).catch(() => {});
+  }
   await loadPick();
 }
 
@@ -399,7 +420,7 @@ $("pickClose").onclick = closePick;
 $("pickModal").addEventListener("click", e => { if (e.target === $("pickModal")) closePick(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("pickModal").hidden && $("confirmModal").hidden) closePick(); });
 $("pickGo").onclick = loadPick;
-$("pickQ").addEventListener("keydown", e => { if (e.key === "Enter") loadPick(); });
+for (const id of ["pickQ", "pickRegion", "pickId"]) $(id).addEventListener("keydown", e => { if (e.key === "Enter") loadPick(); });
 $("pickSameCity").onchange = () => pickData && renderPick();
 $("pickRows").addEventListener("click", async e => {
   const b = e.target.closest("[data-link]"); if (!b) return;
@@ -409,7 +430,7 @@ $("pickRows").addEventListener("click", async e => {
       b.dataset.reserved ? "أيوه، اربطها" : "أيوه، احجزها")) return;
   b.disabled = true;
   try {
-    const r = await api(`/api/plots/${pickId}/approve?dashboard_id=${encodeURIComponent(b.dataset.link)}&q=${encodeURIComponent(pickData.q)}`, "POST");
+    const r = await api(`/api/plots/${pickId}/approve?dashboard_id=${encodeURIComponent(b.dataset.link)}&q=${encodeURIComponent(b.dataset.q)}`, "POST");
     toast(r.status === "done" ? "✅ اتربطت واتحدّثت في مدينتي" : "⚠️ " + (r.note || "فشل"));
     if (r.status === "done") closePick();
   } catch (err) { toast("⚠️ " + err.message); b.disabled = false; }

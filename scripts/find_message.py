@@ -22,7 +22,7 @@ from telethon import TelegramClient  # noqa: E402
 
 from app.listener import SESSION, resolve_channel  # noqa: E402
 from app.db import TZ  # noqa: E402
-from app.parser import HEADER, _AR_NORMALIZE, _field, _search, parse_reservation  # noqa: E402
+from app.parser import HEADER, _header_count, _AR_NORMALIZE, _field, _search, parse_reservation  # noqa: E402
 
 COUNTER = re.compile(r"اجمالي\s*اليوم\s*:?\s*(\d+)")
 
@@ -36,7 +36,7 @@ def why_rejected(text: str | None) -> str:
     """Replays parse_reservation()'s checks in order and names the first one that fails."""
     if not text:
         return "msg.message is empty (media-only?) -> save_message() returns before parsing"
-    if HEADER not in text:
+    if _header_count(text) != 1:
         return f"HEADER {HEADER!r} not in text -> `if not text or HEADER not in text: return None`"
     if not _field("رقم القطعة", text):
         return "_field('رقم القطعة') matched nothing (expects '• رقم القطعة : <x>') -> `if not plot ...: return None`"

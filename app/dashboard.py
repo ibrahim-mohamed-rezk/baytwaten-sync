@@ -6,6 +6,7 @@
 import logging
 import os
 import re
+from time import monotonic
 from urllib.parse import unquote
 
 import httpx
@@ -37,6 +38,8 @@ def _prefix() -> str:
 
 _client: httpx.AsyncClient | None = None
 _csrf: str | None = None
+_zones: list[dict] | None = None
+_zones_at = 0.0
 
 
 def _get_client() -> httpx.AsyncClient:
@@ -193,13 +196,48 @@ async def _all_pages(q: str, **filters) -> list[dict]:
     return list(out.values())
 
 
-async def search(plot_number: str) -> list[dict]:
+async def zones() -> list[dict]:
+    global _zones, _zones_at
+    if _zones is None or monotonic() - _zones_at >= 3600:
+        resp = await _request("GET", f"{_prefix()}/land_plots",
+                              params={"q": "0", "per_page": 1, "page": 1})
+        soup = BeautifulSoup(resp.text, "html.parser")
+        _zones = [{"id": opt["value"], "label": opt.get_text(" ", strip=True)}
+                  for opt in soup.select('select[name="zone_id"] option') if opt.get("value")]
+        _zones_at = monotonic()
+    return _zones
+
+
+async def plot_ref(dashboard_id: str) -> tuple[str, str | None] | None:
+    try:
+        resp = await _request("GET", f"{_prefix()}/land_plots/{dashboard_id}/edit")
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 404:
+            return None
+        raise
+    soup = BeautifulSoup(resp.text, "html.parser")
+    inp = soup.select_one('input[name="plot_number"]')
+    if inp is None:
+        return None
+    zone = soup.select_one('select[name="land_zone_id"] option[selected]')
+    return inp.get("value", ""), (zone.get("value") or None) if zone else None
+
+
+async def get_plot(dashboard_id: str) -> dict | None:
+    ref = await plot_ref(dashboard_id)
+    if ref is None:
+        return None
+    number, zone_id = ref
+    return next((c for c in await search(number, zone_id=zone_id) if c["id"] == dashboard_id), None)
+
+
+async def search(plot_number: str, zone_id: str | None = None) -> list[dict]:
     """All rows whose plot number contains `plot_number`, across every page.
 
     q is a substring search over all cities, so a short number has many hits (q=10 -> 655 rows). One page
     of 500 used to drop السادات "C10" and report it as not found.
     """
-    return await _all_pages(plot_number)
+    return await _all_pages(plot_number, **({"zone_id": zone_id} if zone_id else {}))
 
 
 async def reserved_on(day: str) -> list[dict]:
@@ -249,7 +287,8 @@ def _split_plot(s: str | None) -> tuple[str, str | None] | None:
 # Neighborhood codes in a block/region/المجاورة: Latin letters or digits after منطقة/المجاورة.
 # Spaces are dropped, so "منطقة ( T I)" -> "ti", "الحى 24 -منطقة TJ" -> "tj", "المجاورة ٥" -> "5",
 # "منطقة (CC) فيلات" -> "cc". A block can name two: "المجاورة 1- منطقة B" -> ["1", "b"].
-CODE = re.compile(r"(?:منطقه|مجاوره)\s+([a-z0-9]+(?:\s+[a-z0-9]+)*)")
+# A number followed by فدان is a size, not a code: المنيا الجديدة "منطقة 1360 فدان بالامتداد", أسوان "منطقة 350 فدان".
+CODE = re.compile(r"(?:منطقه|مجاوره)\s+([a-z0-9]+(?:\s+[a-z0-9]+)*)\b(?!\s*فدان)")
 
 # أسيوط الجديدة: Telegram writes the neighborhood as a word ("المجاورة الرابعة") and the district as
 # "الحى السادس مجاورة (4-5)"; madinty has "37-4" in "الحى السادس - المجاورة 4 - 5".

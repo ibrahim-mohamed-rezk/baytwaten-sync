@@ -3,6 +3,14 @@ import re
 import unicodedata
 
 HEADER = "تم حجز قطعة"
+# "تم حجز قطعة", and since 2026-11 also "تم حجز 1 قطعة". A count above 1 is never parsed (one plot per row).
+HEADER_RE = re.compile(r"تم حجز\s*(?:([0-9٠-٩]+)\s*)?قطع")
+
+
+def _header_count(text: str) -> int | None:
+    """1 for a single-plot header, the stated count otherwise, None when there is no header."""
+    m = HEADER_RE.search(text)
+    return (int(m.group(1).translate(_AR_NORMALIZE)) if m.group(1) else 1) if m else None
 
 _AR_NORMALIZE = str.maketrans({
     "أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا",
@@ -43,7 +51,7 @@ def _number(s: str | None) -> float | None:
 
 def parse_reservation(text: str) -> dict | None:
     """Return the reservation fields, or None if this isn't a reservation message."""
-    if not text or HEADER not in text:
+    if not text or _header_count(text) != 1 or len(re.findall(r"•\s*رقم القطعة", text)) > 1:
         return None
     plot = _field("رقم القطعة", text)
     city = _search(r"🏙\s*(.+)", text)
@@ -78,7 +86,9 @@ def why_unparsed(text: str | None) -> str:
     """Replays parse_reservation()'s checks in order and says (in Arabic, for the panel) which one rejected it."""
     if not text:
         return "الرسالة مفيهاش نص (صورة أو ملف بس)."
-    if HEADER not in text:
+    if (n := _header_count(text)) and n > 1 or len(re.findall(r"•\s*رقم القطعة", text)) > 1:
+        return "فيها أكتر من قطعة في رسالة واحدة، ودي مش بنقراها لوحدنا عشان الأمان."
+    if not n:
         first = next((line.strip() for line in text.splitlines() if "تم حجز" in line), "")
         return f'مفيهاش جملة "{HEADER}" بالظبط' + (f'. مكتوب فيها: "{first}"' if first else "") + "."
     if not _field("رقم القطعة", text):

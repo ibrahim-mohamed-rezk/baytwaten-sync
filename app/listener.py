@@ -98,7 +98,10 @@ class Listener:
         """
         rows = db.q("SELECT * FROM plots WHERE msg_id=?", (msg.id,))
         if not rows:
-            return "new" if await self.save_message(msg) else "ignored"
+            # the channel also edits old messages (2026-11-11: msg 12721 from 2026-09-27, edited at 00:05): a plot from
+            # an earlier day is only checked against the dashboard, never reserved, even in auto mode (like refetch_day)
+            old = msg.date.astimezone(db.TZ).date() < datetime.now(db.TZ).date()
+            return "new" if await self.save_message(msg, old=old) else "ignored"
         row, r = rows[0], parse_reservation(msg.message or "")
         if not r:
             db.log("edit_unparsed", row["id"], f"msg {msg.id}: {(msg.message or '')[:200]}")

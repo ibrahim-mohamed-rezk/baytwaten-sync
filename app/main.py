@@ -62,12 +62,12 @@ async def find_target(plot: dict, force_id: str | None = None, cached: bool = Fa
     there's no target; choices are the candidates when several fit equally (the user picks one).
     q searches another number than the message's (the user's own pick). Network/auth errors propagate.
     """
-    found = await _search(q or plot["plot"], cached)
     if force_id:
-        target = next((c for c in found if c["id"] == force_id), None)
+        target = await dashboard.get_plot(force_id)
         if not target:
             return None, False, None, f"القطعة #{force_id} مش موجودة في الداشبورد", []
         return target, True, None, None, []
+    found = await _search(q or plot["plot"], cached)
     pool, confident = dashboard.match(plot, found, db.get_region_alias(plot["city"], plot["sector"]))
     if not pool:
         return None, False, None, f"مفيش قطعة رقم {plot['plot']} في {plot['city']} على الداشبورد", []
@@ -453,13 +453,40 @@ def plots(status: str | None = None, day: str | None = None, search: str | None 
     return db.q(sql + " ORDER BY msg_id DESC LIMIT 5000", args)  # the panel sorts them itself
 
 
+@app.get("/api/dashboard/zones")
+async def dashboard_zones():
+    try:
+        return {"zones": await dashboard.zones()}
+    except dashboard.NotConfigured as e:
+        raise HTTPException(409, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"مش قادر أوصل للداشبورد: {e}")
+
+
 @app.get("/api/plots/{plot_id}/candidates")
-async def candidates(plot_id: int, q: str | None = None):
+async def candidates(plot_id: int, q: str | None = None, region: str | None = None,
+                     dashboard_id: str | None = None):
     """READ-ONLY: every dashboard plot for this number (or the user's own search `q`), for picking by hand.
     Each says how it compares with the Telegram row; the likeliest come first."""
     plot = _get_plot(plot_id)
+    used_zones = []
+    query = (q or "").strip() if region else (q or plot["plot"]).strip()
     try:
-        found = await dashboard.search((q or plot["plot"]).strip())
+        if dashboard_id:
+            target = await dashboard.get_plot(dashboard_id)
+            found = [target] if target else []
+        elif region:
+            zones = await dashboard.zones()
+            key = normalize(region)
+            selected = [z for z in zones if normalize(z["label"]) == key]
+            selected = (selected or [z for z in zones if key in normalize(z["label"])])[:10]
+            used_zones = [z["label"] for z in selected]
+            merged = {}
+            for z in selected:
+                merged.update({c["id"]: c for c in await dashboard.search(query, zone_id=z["id"])})
+            found = list(merged.values())
+        else:
+            found = await dashboard.search(query)
     except dashboard.NotConfigured as e:
         raise HTTPException(409, str(e))
     except Exception as e:
@@ -474,19 +501,19 @@ async def candidates(plot_id: int, q: str | None = None):
         out.append({**c, "same_city": same_city, "same_number": number, "same_region": region, "same_area": area})
     out.sort(key=lambda c: (-c["same_city"], -c["same_number"], -c["same_region"], -c["same_area"],
                             abs((c.get("area") or 0) - (plot.get("area") or 0))))
-    return {"plot": plot, "q": q or plot["plot"], "items": out}
+    return {"plot": plot, "q": query, "items": out, "zones": used_zones}
 
 
 @app.post("/api/plots/{plot_id}/approve")
 async def approve_one(plot_id: int, dashboard_id: str | None = None, q: str | None = None):
     """dashboard_id: the dashboard plot the user picked (a saved choice, or from the "اختار من مدينتي" list,
-    searched by q). It must still be in a fresh search, so a stale page can't reserve something else."""
+    searched by q). Verify it with a fresh lookup by id before reserving it."""
     if dashboard_id:
         try:
-            found = await dashboard.search((q or _get_plot(plot_id)["plot"]).strip())
+            target = await dashboard.get_plot(dashboard_id)
         except Exception as e:
             raise HTTPException(502, f"مش قادر أوصل للداشبورد: {e}")
-        if dashboard_id not in {c["id"] for c in found}:
+        if not target:
             raise HTTPException(409, "القطعة دي مش في نتايج البحث. اعمل تحديث للصفحة وجرّب تاني")
         db.log("manual_pick", plot_id, f"#{dashboard_id} (q={q or ''})")
     return await approve(plot_id, force_id=dashboard_id, q=q)

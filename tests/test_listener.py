@@ -102,17 +102,17 @@ async def test_unparsed_hide_restore_and_reason():
     from app import main
     from app.parser import why_unparsed
     today = datetime.now(db.TZ).date().isoformat()
-    # real shape from 2026-10-29 (#10053): "تم حجز 1 قطعة" instead of "تم حجز قطعة"
-    text = RESERVATIONS[0].replace("تم حجز قطعة", "تم حجز 1 قطعة")
+    # a count above 1 stays unparsed ("تم حجز 1 قطعة", seen 2026-10-29, parses since 2026-11-11)
+    text = RESERVATIONS[0].replace("تم حجز قطعة", "تم حجز 2 قطعة")
     lst = make_listener([FakeMessage(310, text)])
     await lst.resync()
     assert 310 in [u["msg_id"] for u in db.unparsed_today(today)]
-    assert "تم حجز 1 قطعة" in why_unparsed(text)
+    assert "أكتر من قطعة" in why_unparsed(text)
 
     main.unparsed_action(310, "dismiss")
     assert 310 not in [u["msg_id"] for u in db.unparsed_today(today)], "hidden from the panel's alert"
     listed = {u["msg_id"]: u for u in (await main.unparsed_list())["items"]}
-    assert listed[310]["dismissed"] and listed[310]["text"] == text and "تم حجز 1 قطعة" in listed[310]["reason"]
+    assert listed[310]["dismissed"] and listed[310]["text"] == text and "أكتر من قطعة" in listed[310]["reason"]
     main.unparsed_action(310, "restore")
     assert 310 in [u["msg_id"] for u in db.unparsed_today(today)]
     main.unparsed_action(310, "dismiss")  # leave it hidden for the tests after this one
@@ -235,6 +235,20 @@ async def test_refetch_day_reads_only_that_day():
     assert [saved(m.id) for m in msgs] == [False, True, False]
     assert r["read"] == 1 and r["added"] == 1, r
     assert len(old) == 1 and not new, "a past day's plots are only checked, never auto-reserved"
+
+
+async def test_edit_of_an_old_unsaved_message_is_never_reserved():
+    """Real 2026-11-11: the channel edited msg 12721 (posted 2026-09-27) at 00:05. Saving it must go to on_old_plot
+    (check only), not on_new_plot (auto mode would reserve it)."""
+    texts = RESERVATIONS[3:5]
+    old_msg, today_msg = FakeMessage(970001, texts[0], minutes_ago=60 * 24 * 45), FakeMessage(970002, texts[1])
+    lst = make_listener([])
+    for m in (old_msg, today_msg):
+        db.x("DELETE FROM plots WHERE msg_id=?", (m.id,))
+    new, old = [], []
+    lst.on_new_plot, lst.on_old_plot = (lambda i: _append(new, i)), (lambda i: _append(old, i))
+    assert await lst.save_edit(old_msg) == "new" and len(old) == 1 and not new
+    assert await lst.save_edit(today_msg) == "new" and len(new) == 1 and len(old) == 1
 
 
 async def test_gap_counter_resets_at_the_channels_midnight():

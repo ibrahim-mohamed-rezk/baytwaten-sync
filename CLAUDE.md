@@ -24,6 +24,8 @@ UI text is Egyptian Arabic, RTL.
   `normalize()` folds Arabic variants (ة/ه, ى/ي, أ/ا, digits, punctuation). It applies NFC and drops combining marks
   first: madinty writes "حدائق" as ي + combining hamza (U+064A U+0654), Telegram as one ئ, and they never matched. `plot_key` = city|sector|block|plot.
   Hourly "🔥 الأكثر حجزًا" summaries are ignored.
+  The header may carry a count: "تم حجز 1 قطعة" parses (`HEADER_RE`). A count above 1, or two "رقم القطعة" lines, never
+  parses (one plot per row); `why_unparsed()` says so.
 - `app/listener.py`: Telethon client. Resolves the invite link via `CheckChatInviteRequest`, then runs a NewMessage handler and `catch_up()`.
   - **Don't rely on push updates alone.** Telethon can miss channel updates after a short disconnect or sleep.
     On 2026-10-28, counter 67 (msg 16244) never reached the handler. It was posted while the listener ran and
@@ -37,6 +39,8 @@ UI text is Egyptian Arabic, RTL.
     "🔁 هات الرسايل الناقصة" button (`POST /api/listener/refetch-today`).
   - Edits: a `MessageEdited` handler runs `save_edit()`.
     - A message we never saved gets saved now; it may only parse after the edit.
+      If it was posted before today (Cairo) it is saved `old=True` = verify only, never reserved, even in auto mode:
+      the channel edits old messages too (2026-11-11 00:00: msg 12721 from 2026-09-27, "تم حجز 1 قطعة").
     - A saved row that is still `pending` takes the new plot fields (`EDIT_FIELDS`), is logged as `edited`
       ("plot: 6172 -> 6173"), and is queued again.
     - A row with any other status is left alone (it may already be reserved in the dashboard) and logged as `edit_ignored`.
@@ -197,6 +201,8 @@ UI text is Egyptian Arabic, RTL.
     sub-plot): the sub-plot is ignored and the area picks among `35-1-1/2/3`; a tie stays "أكتر من قطعة مطابقة".
     A candidate whose own code (from its plot number, المجاورة or region) contradicts Telegram's is dropped
     entirely, not even suggested. Before this, a bare `38` in district TJ was suggested for "( T I)".
+    A number followed by فدان is a size, not a code (`CODE` lookahead): المنيا الجديدة region "منطقة 1360 فدان بالامتداد"
+    otherwise contradicted block "المجاورة الرابعة" (code 4) and plot 157 was "not found".
   - Neighborhoods written as ordinal words: أسيوط الجديدة block "المجاورة الرابعة" + 🏘 "الحى السادس مجاورة (4-5)" is madinty
     `37-4` in "الحى السادس - المجاورة 4 - 5". `dashboard._key()` (normalize + drop ال before مجاورة/منطقة + ordinal word
     right after them -> digit) is used for codes and every region comparison, including `main.py`'s candidates/alias checks.
@@ -224,7 +230,16 @@ UI text is Egyptian Arabic, RTL.
       (`GET /api/plots/{id}/candidates?q=`, read-only, any other number can be searched). Each row shows which of
       city / number / region / area agree, the likeliest first. Picking one asks first, then
       `POST /api/plots/{id}/approve?dashboard_id=&q=` reserves it, or just links it if already reserved. The id must
-      still be in a fresh search of `q`, else 409 (log `manual_pick`). No region alias is learned from a pick.
+      still exist in a fresh `dashboard.get_plot(id)`, else 409 (log `manual_pick`). No region alias is learned from a pick.
+    - The window also searches by المنطقة (`region=`) and by #مدينتي (`dashboard_id=`, wins over the rest).
+      - Region: madinty's own `zone_id` filter. `dashboard.zones()` reads the list page's `select[name=zone_id]`
+        (~163 "region (city)" labels, cached 1 h, `GET /api/dashboard/zones` feeds a datalist). An exact label wins, else every
+        label containing the text (10 at most). An empty number lists the whole region. Without it, a short number like "2"
+        read 20 pages x 500 = the 10000-row cap.
+      - Id: madinty can't search `q=<id>`. `dashboard.plot_ref(id)` reads `/land_plots/{id}/edit` (GET only): the
+        `plot_number` input and the selected `land_zone_id`. `get_plot(id)` = search(number, zone_id) filtered by id: one exact,
+        fresh row. `find_target(force_id=)` and `approve_one` use it too, because a check through `search(q)` could miss the
+        plot past the 10000-row cap. (`/land_plots/{id}` itself answers 500.)
 
 ## Status (2026-10-28)
 Done and tested locally: the parser on real messages, the panel UI, dedupe and gap detection, and the whole approve flow

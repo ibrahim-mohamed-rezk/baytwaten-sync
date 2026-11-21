@@ -262,6 +262,40 @@ def test_match_letter_suffix_by_area():
     assert [c["id"] for c in match(tg, rows)[0]] != [18230]
 
 
+def test_feddan_is_not_a_neighborhood_code():
+    """Real المنيا الجديدة row (2026-11-11): block "المجاورة الرابعة بالحى الأول" (code 4) and a madinty region
+    "منطقة 1360 فدان بالامتداد" with a bare "157": 1360 is a size, so it must not contradict code 4."""
+    from app.dashboard import _codes
+    assert _codes("منطقة 1360 فدان بالامتداد") == [] and _codes("منطقة 350 فدان - منطقة (2)") == ["2"]
+    rows = [{"id": "10362", "plot": "157", "city": "المنيا الجديدة", "region": "منطقة 1360 فدان بالامتداد",
+             "neighborhood": "", "area": 572.8, "status": "available"}]
+    tg = {"city": "المنيا الجديدة", "sector": "منطقة 1360 فدان بالامتداد", "block": "المجاورة الرابعة بالحى الأول",
+          "plot": "157", "area": 573}
+    pool, confident = match(tg, rows)
+    assert [c["id"] for c in pool] == ["10362"] and confident, pool
+
+
+def test_header_with_count():
+    """Real msg 12721 (2026-11-11): "تم حجز 1 قطعة" instead of "تم حجز قطعة"."""
+    from app.parser import parse_reservation, why_unparsed
+    text = """🏗 تم حجز 1 قطعة (إجمالي اليوم : 110 – 55% من الهدف)
+
+🏙 المنصورة الجديدة
+🏘 المرحلة الثالثة
+• المربع: المرحلة الثالثة - منطقة 2
+• رقم القطعة: 74
+• المساحة: 540 م²
+• التميز: 🔷 ناصية | 🌳 حديقة
+• المقدم: 33K $
+
+🕒 تاريخ التحديث: 2026-09-27 16:36"""
+    r = parse_reservation(text)
+    assert r and (r["city"], r["plot"], r["area"], r["day_count"]) == ("المنصورة الجديدة", "74", 540.0, 110), r
+    many = text.replace("تم حجز 1 قطعة", "تم حجز 2 قطعة")
+    assert parse_reservation(many) is None and "أكتر من قطعة" in why_unparsed(many)
+    assert parse_reservation(text + "\n• رقم القطعة: 75") is None
+
+
 def test_dashboard_page():
     from app.dashboard import parse_plots_page
     html = """<table><thead><tr><th></th><th>#</th><th>رقم<br>القطعة</th><th>الموقع</th><th>المنطقة</th>
