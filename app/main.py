@@ -717,15 +717,17 @@ async def official_fix(dashboard_id: str, action: str, confirm: int = 0):
 @app.post("/api/official/fix-all")
 async def official_fix_all():
     pairs = (official.last_result() or {}).get("reserve", [])
-    fixed, skipped = 0, 0
+    fixed, skipped, errors = 0, 0, {}
     for pair in pairs:
         try:
             await official.fix(eltaiseer, pair['dashboard_id'], 'reserve')
             fixed += 1
         except LookupError:
             skipped += 1
+        except Exception as e:  # madinty or the feed unreachable: report it, keep going with the rest
+            errors[pair['dashboard_id']] = _err(e)[:200]
         await asyncio.sleep(JOB_DELAY)
-    return {"fixed": fixed, "skipped": skipped}
+    return {"fixed": fixed, "skipped": skipped, "errors": errors}
 
 
 @app.post("/api/official/alias")

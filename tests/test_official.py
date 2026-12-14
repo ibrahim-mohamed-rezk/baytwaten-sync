@@ -197,7 +197,7 @@ async def test_fix_all_only_reserves_and_learns_alias():
     with patch.object(official, 'fix', AsyncMock(return_value={})) as fix, patch.object(main, 'JOB_DELAY', 0):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://panel') as client:
             r = await client.post('/api/official/fix-all')
-            assert r.json() == {'fixed': 1, 'skipped': 0}
+            assert r.json() == {'fixed': 1, 'skipped': 0, 'errors': {}}
             fix.assert_awaited_once_with(main.eltaiseer, '9414', 'reserve')
             r = await client.post('/api/official/alias', params=dict(city='city', sector='sector', region='region'))
             assert r.status_code == 200 and db.get_region_alias('city', 'sector') == 'region'

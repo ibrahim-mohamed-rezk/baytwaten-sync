@@ -126,7 +126,12 @@ $("officialResult").onclick = async e => {
   }
   b.disabled = true;
   try {
-    await api(path, "POST");
+    const res = await api(path, "POST");
+    if (action === "all") {
+      const failed = Object.keys(res.errors || {}).length;
+      toast(`اتحجز ${res.fixed}` + (res.skipped ? `، و${res.skipped} مبقاش فيها اختلاف` : "")
+        + (failed ? `، و${failed} مدينتي مردتش عليها` : ""), !failed);
+    }
     if (action === "alias") renderOfficial(await api("/api/official/check", "POST"));
     else renderOfficial(await api("/api/official"));
   } catch (err) { toast("⚠️ " + err.message, false); }
