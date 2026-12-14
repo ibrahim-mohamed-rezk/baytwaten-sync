@@ -51,6 +51,7 @@ class Listener:
         self.running = False
         self.error: str | None = None
         self.last_message_at: str | None = None
+        self.last_ok_at: str | None = None
         self.on_new_plot = on_new_plot  # async callback(plot_id), used for auto mode
         self.on_old_plot = on_old_plot  # same, for messages of a past day read back later: check only, never reserve
         self._lock = asyncio.Lock()
@@ -195,6 +196,8 @@ class Listener:
         if added:
             db.log("resync_recovered", detail=f"recovered {added}")
             notify("recovered", f"رجعت {added} رسالة كانت فايتة من القناة", level="success")
+        self.last_ok_at = db.now()
+        self.error = None
         return added
 
     async def _resync_loop(self):
@@ -207,6 +210,7 @@ class Listener:
                 try:
                     await self.resync()
                 except Exception as e:
+                    self.error = str(e)
                     log.exception("resync failed")
                     db.log("error", detail=f"resync: {e}")
                     notify("error", "مش قادر أقرا القناة", str(e)[:200], level="error", important=True,
@@ -236,8 +240,8 @@ class Listener:
                 self.client.add_event_handler(self._on_edit, events.MessageEdited(chats=self.channel))
                 await self.client.catch_up()  # replay queued updates, now that the handler can see them
                 self.running = True
-                db.set_setting("listener_enabled", 1)
                 added = await self.catch_up()
+                self.last_ok_at = db.now()
                 self._last_resync = monotonic()
                 self._resync_task = asyncio.create_task(self._resync_loop())
                 db.log("listener_start", detail=f"caught up {added}")
@@ -245,23 +249,35 @@ class Listener:
                 return added
             except Exception as e:
                 self.error = str(e)
+                self.running = False
+                if self.client:
+                    self.client.remove_event_handler(self._on_message)
+                    self.client.remove_event_handler(self._on_edit)
                 raise
 
     async def stop(self):
         async with self._lock:
             if self._resync_task:
                 self._resync_task.cancel()
+                try:
+                    await self._resync_task
+                except asyncio.CancelledError:
+                    pass
                 self._resync_task = None
             if self.client:
                 self.client.remove_event_handler(self._on_message)
                 self.client.remove_event_handler(self._on_edit)
             self.running = False
-            db.set_setting("listener_enabled", 0)
             db.log("listener_stop")
             notify("listener", "وقف سماع القناة")
 
     async def shutdown(self):
         if self._resync_task:
             self._resync_task.cancel()
+            try:
+                await self._resync_task
+            except asyncio.CancelledError:
+                pass
+            self._resync_task = None
         if self.client:
             await self.client.disconnect()

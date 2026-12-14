@@ -21,6 +21,8 @@ from pydantic import BaseModel  # noqa: E402
 from . import dashboard, db  # noqa: E402
 from .notify import notify, show_windows_toast, unread_important, windows_enabled  # noqa: E402
 from .listener import Listener  # noqa: E402
+from .sources import Sources, TelegramSource  # noqa: E402
+from .sources.eltaiseer import EltaiseerSource  # noqa: E402
 from .parser import _AR_NORMALIZE, normalize, why_unparsed  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
@@ -397,21 +399,30 @@ async def on_old_plot(plot_id: int):
 
 
 listener = Listener(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
+eltaiseer = EltaiseerSource(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
+sources = Sources([TelegramSource(listener), eltaiseer])
 
 
 @asynccontextmanager
 async def lifespan(app):
-    tasks = [asyncio.create_task(worker()), asyncio.create_task(recheck_loop()), asyncio.create_task(compare_loop())]
+    tasks = [asyncio.create_task(worker()), asyncio.create_task(recheck_loop()),
+             asyncio.create_task(compare_loop()), asyncio.create_task(sources.watch())]
     if db.get_setting("listener_enabled") == "1":
+        result = await sources.start_all()
+        labels = {s['name']: s['label'] for s in sources.states()}
+        for name, error in result['errors'].items():
+            logging.error("source %s didn't start: %s", name, error)
+            notify("error", f"مقدرتش أبدأ {labels[name]}", error[:200], level="error", important=True)
+    try:
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         try:
-            await listener.start()
-        except Exception as e:
-            logging.error("listener didn't start: %s", e)
-            notify("error", "مقدرتش أبدأ سماع القناة", str(e)[:200], level="error", important=True)
-    yield
-    for t in tasks:
-        t.cancel()
-    await listener.shutdown()
+            await eltaiseer.stop()
+        finally:
+            await listener.shutdown()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -436,6 +447,8 @@ def state():
     return {
         "listener": {"running": listener.running, "error": listener.error,
                      "last_message_at": listener.last_message_at},
+        "sources": sources.states(),
+        "sources_running": sources.running,
         "auto_mode": db.get_setting("auto_mode") == "1",
         "queue": len(_queued),
         "verify_batch": _batch,
@@ -638,10 +651,11 @@ def reset(plot_id: int):
 
 @app.post("/api/listener/start")
 async def start():
-    try:
-        return {"caught_up": await listener.start()}
-    except Exception as e:
-        raise HTTPException(400, str(e))
+    result = await sources.start_all()
+    enabled = [s for s in sources.states() if s['enabled']]
+    if enabled and len(result['errors']) == len(enabled):
+        raise HTTPException(400, '، '.join(result['errors'].values()))
+    return result
 
 
 @app.post("/api/listener/refetch-today")
@@ -655,7 +669,35 @@ async def refetch_today():
 
 @app.post("/api/listener/stop")
 async def stop():
-    await listener.stop()
+    await sources.stop_all()
+    return {"ok": True}
+
+
+@app.get("/api/sources")
+def source_states():
+    return {"running": sources.running, "items": sources.states()}
+
+
+@app.post("/api/sources/eltaiseer/backfill")
+async def source_backfill(day: str):
+    try:
+        if datetime.strptime(day, '%Y-%m-%d').strftime('%Y-%m-%d') != day:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(404) from None
+    return await eltaiseer.backfill_day(day)
+
+
+@app.post("/api/sources/{name}/{action}")
+async def source_enabled(name: str, action: str):
+    if action not in ('on', 'off'):
+        raise HTTPException(404)
+    try:
+        await sources.set_enabled(name, action == 'on')
+    except KeyError:
+        raise HTTPException(404) from None
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from None
     return {"ok": True}
 
 

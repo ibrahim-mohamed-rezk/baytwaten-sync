@@ -308,6 +308,220 @@ async def test_new_zone_pidless_and_odd_rows():
     assert one(row_id_of('z4808:107'))['city'] == 'السادات'
 
 
+from unittest.mock import AsyncMock, patch
+from app.sources import Sources, TelegramSource
+from app.listener import Listener
+
+
+class FakeSource:
+    STALE_AFTER = 300
+
+    def __init__(self, name, broken=False):
+        self.name = self.label = name
+        self.broken = broken
+        self.running = False
+        self.error = self.detail = None
+        self.last_ok_at = db.now()
+
+    async def start(self):
+        if self.broken:
+            raise RuntimeError('down')
+        self.running = True
+        return 2
+
+    async def stop(self):
+        self.running = False
+
+    def health(self):
+        return dict(running=self.running, error=self.error, last_event_at=None,
+                    last_ok_at=self.last_ok_at, detail=self.detail)
+
+
+good, broken = FakeSource('good'), FakeSource('broken', broken=True)
+s = Sources([good, broken])
+
+
+async def test_registry_start_stop_enable():
+    res = await s.start_all()
+    assert res == {'caught_up': 2, 'errors': {'broken': 'down'}}
+    assert s.running and good.running and db.get_setting('listener_enabled') == '1'
+    st = {x['name']: x for x in s.states()}
+    assert (st['good']['state'], st['broken']['state'], st['broken']['error']) == ('ok', 'bad', 'down')
+    await s.set_enabled('good', False)
+    assert not good.running and db.get_setting('source_off:good') == '1' and s.states()[0]['state'] == 'off'
+    await s.stop_all()
+    await s.set_enabled('good', True)
+    assert not good.running and not s.running and db.get_setting('listener_enabled') == '0'
+
+
+async def test_check_health_notifies_once():
+    # The preceding test re-enabled good; disable it to exercise all-enabled-sources failing.
+    await s.set_enabled('good', False)
+    s.check_health()                                      # stopped on purpose: no warning
+    assert not db.q("SELECT 1 FROM notifications WHERE kind='source'")
+    await s.start_all()                                   # broken fails again, good stays off
+    s.check_health()
+    s.check_health()
+    assert len(db.q("SELECT * FROM notifications WHERE kind='source' AND important=1 AND title LIKE '%broken%'")) == 1
+    assert len(db.q("SELECT 1 FROM notifications WHERE title='كل المصادر واقفة'")) == 1
+
+
+async def test_registry_health_and_retry():
+    a, b = FakeSource('fresh'), FakeSource('stale')
+    registry = Sources([a, b])
+    await registry.start_all()
+    a.detail = 'delayed'
+    b.last_ok_at = (datetime.now(db.TZ) - timedelta(seconds=301)).replace(tzinfo=None).isoformat()
+    assert [x['state'] for x in registry.states()] == ['warn', 'bad']
+    b.last_ok_at = None
+    assert registry.states()[1]['state'] == 'bad'
+    b.last_ok_at = datetime.now(db.TZ).isoformat()
+    a.detail = None
+    assert [x['state'] for x in registry.states()] == ['ok', 'ok']
+    await registry.set_enabled('fresh', False)
+    await registry.set_enabled('fresh', True)
+    assert a.running
+    await registry.stop_all()
+    assert [x['state'] for x in registry.states()] == ['warn', 'warn']
+    broken.broken = False
+    await s.start_all()
+    assert s.states()[1]['state'] == 'ok'
+    await s.stop_all()
+
+
+async def test_telegram_adapter_and_listener_health():
+    listener = Listener()
+    adapter = TelegramSource(listener)
+    assert (adapter.name, adapter.label, adapter.STALE_AFTER) == ('telegram', 'التليجرام', 600)
+    client = AsyncMock()
+    client.add_event_handler = lambda *args: None
+    client.remove_event_handler = lambda *args: None
+    listener.client = client
+    db.set_setting('listener_enabled', 1)
+    with patch.object(listener, '_ensure_connected', AsyncMock()), patch.object(listener, 'catch_up', AsyncMock(return_value=3)):
+        assert await adapter.start() == 3
+    assert adapter.health() == dict(running=True, error=None, last_event_at=None,
+                                    last_ok_at=listener.last_ok_at, detail=None)
+    assert listener.last_ok_at
+    await adapter.stop()
+    assert db.get_setting('listener_enabled') == '1' and not listener.running
+    listener.last_ok_at = None
+    listener.error = 'down'
+    client.iter_messages = lambda *args, **kwargs: empty_messages()
+    with patch.object(listener, '_ensure_connected', AsyncMock()):
+        assert await listener.resync() == 0
+    assert listener.last_ok_at and listener.error is None
+    await listener.shutdown()
+
+
+async def empty_messages():
+    for msg in ():
+        yield msg
+
+
+async def test_sources_api():
+    a, b = FakeSource('api-good'), FakeSource('api-broken', broken=True)
+    registry = Sources([a, b])
+    backfill = AsyncMock(return_value={'read': 2, 'added': 1, 'confirmed': 1})
+    with patch.object(main, 'sources', registry), patch.object(main.eltaiseer, 'backfill_day', backfill):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
+            res = await client.post('/api/listener/start')
+            assert res.status_code == 200 and res.json()['errors'] == {'api-broken': 'down'}
+            assert (await client.get('/api/sources')).json() == {'running': True, 'items': registry.states()}
+            state = (await client.get('/api/state')).json()
+            assert state['sources'] == registry.states() and state['sources_running']
+            assert state['listener'] == dict(running=main.listener.running, error=main.listener.error,
+                                             last_message_at=main.listener.last_message_at)
+            assert (await client.post('/api/sources/api-good/off')).status_code == 200
+            res = await client.post('/api/listener/start')
+            assert res.status_code == 400 and 'down' in res.json()['detail']
+            assert (await client.post('/api/sources/missing/on')).status_code == 404
+            assert (await client.post('/api/sources/api-good/nope')).status_code == 404
+            assert (await client.post('/api/sources/eltaiseer/backfill?day=2026-02-30')).status_code == 404
+            assert (await client.post('/api/sources/eltaiseer/backfill?day=20261210')).status_code == 404
+            backfill.assert_not_awaited()
+            res = await client.post('/api/sources/eltaiseer/backfill?day=2026-12-10')
+            assert res.status_code == 200 and res.json()['added'] == 1
+            backfill.assert_awaited_once_with('2026-12-10')
+            assert (await client.post('/api/listener/stop')).status_code == 200
+            await registry.set_enabled('api-broken', False)
+            assert (await client.post('/api/listener/start')).status_code == 200  # no enabled sources
+            await registry.stop_all()
+
+
+async def test_resync_loop_failure_and_recovery():
+    from app import listener as module
+
+    listener = Listener()
+    listener.client = AsyncMock()
+    listener.client.iter_messages = lambda *args, **kwargs: empty_messages()
+    ticks = 0
+
+    async def tick(_):
+        nonlocal ticks
+        ticks += 1
+        if ticks == 2:
+            assert listener.error == 'offline' and listener.last_ok_at is None
+        if ticks == 3:
+            assert listener.error is None and listener.last_ok_at
+            raise asyncio.CancelledError
+
+    with patch.object(module, 'RESYNC_EVERY', 0), patch.object(module.asyncio, 'sleep', tick), \
+         patch.object(module.log, 'exception'), \
+         patch.object(listener, '_ensure_connected', AsyncMock(side_effect=[RuntimeError('offline'), None])):
+        try:
+            await listener._resync_loop()
+        except asyncio.CancelledError:
+            pass
+    assert ticks == 3
+
+
+async def test_listener_failed_start_can_retry():
+    listener = Listener()
+    listener.client = AsyncMock()
+    listener.client.add_event_handler = lambda *args: None
+    listener.client.remove_event_handler = lambda *args: None
+    db.set_setting('listener_enabled', 0)
+    with patch.object(listener, '_ensure_connected', AsyncMock()), \
+         patch.object(listener, 'catch_up', AsyncMock(side_effect=[RuntimeError('offline'), 0])):
+        try:
+            await listener.start()
+            raise AssertionError('must fail')
+        except RuntimeError:
+            pass
+        assert not listener.running and listener.error == 'offline' and listener.last_ok_at is None
+        assert await listener.start() == 0
+        assert listener.running and listener.error is None and listener.last_ok_at
+    await listener.stop()
+    assert db.get_setting('listener_enabled') == '0'
+
+
+async def test_lifespan_source_start_errors_and_cleanup():
+    registry = Sources([FakeSource('boot-good'), FakeSource('boot-broken', broken=True)])
+    watched = asyncio.Event()
+
+    async def idle():
+        await asyncio.Event().wait()
+
+    async def watch():
+        watched.set()
+        await idle()
+
+    db.set_setting('listener_enabled', 1)
+    with patch.object(main, 'sources', registry), patch.object(registry, 'watch', watch), \
+         patch.object(main, 'worker', idle), patch.object(main, 'recheck_loop', idle), \
+         patch.object(main, 'compare_loop', idle), patch.object(main.logging, 'error'), \
+         patch.object(main.eltaiseer, 'stop', AsyncMock()) as close_source, \
+         patch.object(main.listener, 'shutdown', AsyncMock()) as close_listener:
+        async with main.lifespan(main.app):
+            await watched.wait()
+            assert registry.running and registry.items[0].running
+            assert db.q("SELECT 1 FROM notifications WHERE title='مقدرتش أبدأ boot-broken' AND important=1")
+        close_source.assert_awaited_once()
+        close_listener.assert_awaited_once()
+    assert db.get_setting('listener_enabled') == '1'
+
+
 async def run():
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

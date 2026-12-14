@@ -64,6 +64,7 @@ def _age(value):
 class EltaiseerSource:
     name = 'eltaiseer'
     label = 'التيسير'
+    STALE_AFTER = STALE_AFTER
 
     def __init__(self, on_new_plot, on_old_plot, client: httpx.AsyncClient | None = None):
         self.on_new_plot, self.on_old_plot = on_new_plot, on_old_plot
