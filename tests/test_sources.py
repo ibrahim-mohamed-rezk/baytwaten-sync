@@ -82,6 +82,232 @@ def test_same_source_after_confirmation_and_negative_ids():
     assert db.ident("أكتوبر الجديدة", None, "٥") == db.ident("اكتوبر الجديده", "", "5")
 
 
+from datetime import datetime, timedelta
+import httpx
+import logging
+from app import dashboard
+from app.sources import eltaiseer as el
+
+logging.getLogger('httpx').setLevel(logging.WARNING)
+
+COLS = 'zone_id plot_number square area base_ppm corner garden sea ppm total down status status_since last_seen first_seen pid'.split()
+ZONES = {'3795': dict(zone_id=3795, city='أكتوبر الجديدة', name='منطقة عمرانى 2 - الحى الثانى',
+                      sector='المرحلة الحادية عشر - منطقة عمرانى 2 جنوب طريق الواحات - أكتوبر الجديدة')}
+today = datetime.now(db.TZ).date().isoformat()
+yesterday = (datetime.now(db.TZ).date() - timedelta(days=1)).isoformat()
+
+
+def orow(zone_id, plot, area, status, since, pid, corner=0, garden=0, down=18750.0):
+    return [zone_id, plot, ZONES[str(zone_id)]['name'], area, 150, corner, garden, 0, 150,
+            area * 150, down, status, since, since, since, pid]
+
+
+class FakeEltaiseer:
+    def __init__(self):
+        self.rows = [orow(3795, str(900 + i), 500., status, since, str(i)) for i, (status, since) in enumerate([
+            ('reserved', f'{today} 10:00:00'), ('reserved', f'{yesterday} 10:00:00'),
+            ('reserved', '2026-12-01 10:00:00'), ('available', f'{today} 09:00:00'),
+            ('available', f'{today} 09:00:00')])]
+        self.zones, self.mode, self.changed = ZONES, 'ok', []
+        self.server_time = db.now().replace('T', ' ')
+        self.calls = {'/api/plots': 0, '/api/delta': 0}
+        self.requests = []
+
+    def change(self, pid, status, since):
+        row = next(r for r in self.rows if r[-1] == pid)
+        row[11:13] = [status, since]
+        self.changed.append(row)
+
+    def handler(self, request):
+        path = request.url.path.removeprefix('/baitelwatan')
+        assert request.method == 'GET' and request.headers['user-agent'] == 'Mozilla/5.0'
+        self.calls[path] += 1
+        self.requests.append(request)
+        if self.mode == 'html':
+            return httpx.Response(200, text='<html>maintenance</html>')
+        if self.mode == 'empty':
+            return httpx.Response(200, json={})
+        delta = path == '/api/delta'
+        rows = self.changed[:] if delta else self.rows
+        self.changed.clear()
+        return httpx.Response(200, json=dict(rows=rows, columns=COLS, zones={} if delta else self.zones,
+            generated_at=self.server_time, server_time=self.server_time,
+            events=[{'id': 812}] if delta else [], sync={'healthy': True, 'max_age_s': 10}))
+
+
+fake = FakeEltaiseer()
+calls = {'new': [], 'old': []}
+
+
+async def new_callback(pid):
+    calls['new'].append(pid)
+
+
+async def old_callback(pid):
+    calls['old'].append(pid)
+
+
+src = el.EltaiseerSource(new_callback, old_callback,
+    client=httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)))
+
+
+def to_plot_of(pid):
+    return el.to_plot(dict(zip(COLS, next(r for r in fake.rows if r[-1] == pid))), ZONES['3795'], {})
+
+
+def row_id_of(pid):
+    return db.q("SELECT plot_id FROM source_refs WHERE source='eltaiseer' AND ref LIKE ?", (pid + ':%',))[0]['plot_id']
+
+
+def test_sector_from_zone():
+    for zone, expected in [
+        ('الاسكان المتميز - التوسعات الجنوبية الشرقية- أسيوط الجديدة', 'الاسكان المتميز - التوسعات الجنوبية الشرقية'),
+        ('منطقة الحزام الاخضر حوض 21-22 - السادس من اكتوبر', 'منطقة الحزام الاخضر حوض 21-22'),
+        ('الحى 24 -منطقة TJ- العبور الجديدة', 'الحى 24 -منطقة TJ'),
+        ('مركز المال و الاعمال (فيلات)- العاشر من رمضان', 'مركز المال و الاعمال (فيلات)')]:
+        assert el.sector_from_zone('المرحلة الحادية عشر - ' + zone) == expected
+
+
+def test_to_plot_matches_madinty_like_telegram():
+    row = dict(zip(COLS, orow(3795, '565', 500., 'reserved', '2026-12-11 11:35:02', '79766', corner=8, down=19750)))
+    p = el.to_plot(row, ZONES['3795'], {})
+    assert (p['sector'], p['block'], p['features'], p['down_payment']) == (
+        'منطقة عمرانى 2 جنوب طريق الواحات', 'منطقة عمرانى 2 - الحى الثانى', '🔷 ناصية', '20K $')
+    mad = [dict(id=pid, plot='565' + letter, city='اكتوبر الجديدة',
+                region='منطقة عمرانى 2 جنوب طريق الواحات - الحي الثاني', neighborhood='المجاورة ' + letter,
+                area=500., status='reserved') for pid, letter in [('18641', 'A'), ('19278', 'B')]]
+    pool, sure = dashboard.match(p, mad)
+    assert [r['id'] for r in pool] == ['18641'] and sure
+
+
+async def test_first_run_baseline_only_today():
+    try:
+        assert await src.start() == 1
+        assert len(db.official_rows()) == 5 and calls == {'new': [row_id_of('0')], 'old': []}
+    finally:
+        await src.stop()
+
+
+async def test_delta_reservation_and_release():
+    before = one(row_id_of('0'))['status']
+    fake.change('3', 'reserved', f'{today} 12:59:12')
+    fake.change('0', 'available', f'{today} 13:00:00')
+    assert await src.poll_once() == 1 and fake.calls['/api/delta'] == 1
+    assert db.q("SELECT 1 FROM notifications WHERE kind='released' AND important=1")
+    assert one(row_id_of('0'))['status'] == before
+    assert db.get_setting('eltaiseer_since_event') == '812'
+
+
+async def test_old_event_is_verify_only():
+    fake.change('4', 'reserved', f'{yesterday} 23:50:00')
+    await src.poll_once()
+    assert calls['old'] == [row_id_of('4')] and row_id_of('4') not in calls['new']
+
+
+async def test_bad_payload_changes_nothing():
+    before = db.official_rows()
+    for bad in ('html', 'empty'):
+        fake.mode = bad
+        db.set_setting('eltaiseer_full_at', '')
+        assert await src.poll_once() == 0
+        assert db.official_rows() == before and src.health()['error']
+    fake.mode = 'ok'
+    saved = fake.rows
+    fake.rows = saved[:1]
+    assert await src.poll_once() == 0 and db.official_rows() == before
+    fake.rows = saved
+    await src.poll_once()
+    assert src.health()['error'] is None
+
+
+async def test_long_gap_uses_full_snapshot():
+    db.set_setting('eltaiseer_server_time', '2026-12-01 00:00:00')
+    fake.change('1', 'available', f'{today} 07:00:00')
+    await src.poll_once()
+    db.set_setting('eltaiseer_server_time', '2026-12-01 00:00:00')
+    fake.change('1', 'reserved', f'{today} 08:00:00')
+    assert await src.poll_once() == 1 and fake.calls['/api/plots'] >= 2
+
+
+async def test_backfill_day_and_telegram_confirm():
+    assert db.insert_plot(5001, f'{today}T08:01:00', to_plot_of('1'), 'k', 'msg') is None
+    assert one(row_id_of('1'))['sources'] == 'eltaiseer,telegram'
+    fake.rows.extend(orow(3795, str(990 + i), 500., 'reserved', '2026-12-10 10:00:00', str(90 + i)) for i in range(2))
+    res = await src.backfill_day('2026-12-10')
+    assert res == {'read': 2, 'added': 2, 'confirmed': 0}
+    assert all(row_id_of(str(90 + i)) in calls['old'] for i in range(2))
+    assert (await src.backfill_day('2026-12-10'))['added'] == 0
+
+
+async def test_current_snapshot_does_not_apply_events():
+    before = db.official_rows()
+    fake.change('2', 'available', f'{today} 14:00:00')
+    rows, zones = await src.current_snapshot(max_age=0)
+    assert next(r for r in rows if r['pid'] == '2')['status'] == 'available'
+    assert zones == ZONES and db.official_rows() == before
+    await src.client.aclose()
+
+
+async def test_delta_validation_and_stale_health():
+    before = db.official_rows()
+    settings = {key: db.get_setting(key) for key in (
+        'eltaiseer_server_time', 'eltaiseer_since_event', 'eltaiseer_full_at')}
+    valid = dict(rows=[orow(3795, '902', 500., 'available', f'{today} 14:00:00', '2')],
+                 columns=COLS, server_time=db.now().replace('T', ' '),
+                 events=[{'id': 999}], zones={'3795': {'counts': 100}},
+                 sync={'healthy': False, 'max_age_s': 1200})
+    payload = {}
+
+    def handler(request):
+        assert request.method == 'GET' and request.url.path.endswith('/api/delta')
+        return httpx.Response(200, json=payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = el.EltaiseerSource(new_callback, old_callback, client)
+        missing_area = [orow(3795, str(990 + i), 500., 'reserved', f'{today} 14:00:00', str(990 + i)) for i in range(11)]
+        for r in missing_area:
+            r[3] = None
+        for bad in ({}, dict(valid, server_time=None), dict(valid, rows=valid['rows'] + [[1]]),
+                    dict(valid, rows=valid['rows'] + missing_area)):  # many odd rows: the payload is broken
+            payload = bad
+            assert await source.poll_once() == 0 and source.health()['error'] == 'بيانات التيسير ناقصة'
+            assert db.official_rows() == before
+            assert all(db.get_setting(k) == v for k, v in settings.items())
+        assert source._failures == 4
+        payload = valid
+        assert await source.poll_once() == 0
+        assert source.health()['detail'] == 'بيانات التيسير متأخرة 20 دقيقة'
+        assert source.health()['error'] is None and source._failures == 0
+        rows, zones = await source.current_snapshot()
+        assert len(rows) == len(before) and zones == ZONES
+
+
+def test_telegram_sector_preference():
+    r = ev('أكتوبر الجديدة', ZONES['3795']['name'], '8888', 500., 'قطاع من التليجرام')
+    db.insert_plot(6001, f'{today}T10:00:00', r, 'k', 'msg')
+    el._sectors_at = float('-inf')
+    sectors = el.telegram_sectors()
+    assert el.to_plot(dict(zip(COLS, fake.rows[0])), ZONES['3795'], sectors)['sector'] == 'قطاع من التليجرام'
+
+
+async def test_new_zone_pidless_and_odd_rows():
+    """Real payload: 116 rows have no pid; a delta can name a zone the last full fetch didn't have."""
+    fake.zones = dict(ZONES, **{'4808': dict(zone_id=4808, city='السادات', name='شمال الحى العاشر',
+                                              sector='المرحلة الحادية عشر - شمال الحى العاشر - السادات')})
+    ZONES.update(fake.zones)
+    row = orow(4808, '107', 483., 'reserved', f'{today} 14:22:19', None)
+    odd = orow(4808, '108', 483., 'hold', f'{today} 14:22:19', '99')
+    fake.rows += [row, odd]
+    fake.changed += [row, odd]
+    plots_before = fake.calls['/api/plots']
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)) as client:
+        source = el.EltaiseerSource(new_callback, old_callback, client)
+        assert await source.poll_once() == 1 and source.health()['error'] is None
+    assert fake.calls['/api/plots'] == plots_before + 1                      # unknown zone -> full fetch
+    assert 'z4808:107' in db.official_rows() and '99' not in db.official_rows()
+    assert one(row_id_of('z4808:107'))['city'] == 'السادات'
+
+
 async def run():
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

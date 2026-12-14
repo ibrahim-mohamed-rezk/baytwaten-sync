@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS source_refs (
     source TEXT, ref TEXT, plot_id INTEGER, at TEXT, PRIMARY KEY(source, ref)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS official_plots (
+    pid TEXT PRIMARY KEY, zone_id INTEGER, plot TEXT, square TEXT, area REAL,
+    corner REAL, garden REAL, down REAL, status TEXT, status_since TEXT, seen_at TEXT
+);
+CREATE TABLE IF NOT EXISTS official_zones (
+    zone_id INTEGER PRIMARY KEY, city TEXT, name TEXT, sector TEXT
+);
 -- Telegram region name -> dashboard المنطقة, learned once per region
 CREATE TABLE IF NOT EXISTS region_aliases (
     tg_key TEXT PRIMARY KEY, dash_region TEXT NOT NULL, created_at TEXT NOT NULL
@@ -127,6 +134,33 @@ def set_setting(key: str, value) -> None:
 def log(action: str, plot_id: int | None = None, detail: str = "") -> None:
     x("INSERT INTO log(at,plot_id,action,detail) VALUES(?,?,?,?)",
       (now(), plot_id, action, detail))
+
+
+def official_rows() -> dict[str, dict]:
+    return {r['pid']: r for r in q('SELECT * FROM official_plots')}
+
+
+def official_save(rows: list[dict]) -> None:
+    with _lock, _conn:
+        _conn.executemany('''INSERT INTO official_plots
+            (pid,zone_id,plot,square,area,corner,garden,down,status,status_since,seen_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pid) DO UPDATE SET
+            zone_id=excluded.zone_id, plot=excluded.plot, square=excluded.square, area=excluded.area,
+            corner=excluded.corner, garden=excluded.garden, down=excluded.down, status=excluded.status,
+            status_since=excluded.status_since, seen_at=excluded.seen_at''',
+            [(str(r['pid']), r['zone_id'], r.get('plot_number', r.get('plot')), r['square'], r['area'],
+              r['corner'], r['garden'], r['down'], r['status'], r['status_since'], now()) for r in rows])
+
+
+def official_zones_save(zones: dict) -> None:
+    with _lock, _conn:
+        _conn.executemany('''INSERT INTO official_zones(zone_id,city,name,sector) VALUES(?,?,?,?)
+            ON CONFLICT(zone_id) DO UPDATE SET city=excluded.city,name=excluded.name,sector=excluded.sector''',
+            [(int(k), z['city'], z['name'], z['sector']) for k, z in zones.items()])
+
+
+def official_zones() -> dict[str, dict]:
+    return {str(r['zone_id']): r for r in q('SELECT * FROM official_zones')}
 
 
 def add_source(plot_id: int, source: str) -> None:
