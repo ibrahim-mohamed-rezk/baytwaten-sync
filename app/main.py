@@ -470,7 +470,7 @@ def plots(status: str | None = None, day: str | None = None, search: str | None 
     if search:
         sql += " AND (plot=? OR city LIKE ? OR sector LIKE ? OR block LIKE ?)"
         args += [search] + [f"%{search}%"] * 3
-    return db.q(sql + " ORDER BY msg_id DESC LIMIT 5000", args)  # the panel sorts them itself
+    return db.q(sql + " ORDER BY posted_at DESC, msg_id DESC LIMIT 5000", args)  # the panel sorts them itself
 
 
 @app.get("/api/dashboard/zones")
