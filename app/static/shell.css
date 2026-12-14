@@ -47,7 +47,6 @@ td.wrap { white-space:normal; min-width:140px; max-width:240px; }
 .s-pending { background:var(--amber); } .s-done { background:var(--green); }
 .s-failed { background:var(--red); } .s-rejected, .s-duplicate { background:var(--gray); }
 .source-chip { display:inline-block; margin-inline-start:4px; padding:1px 5px; border-radius:999px; background:var(--soft); font-size:11px; }
-#stSources { display:inline-flex; gap:8px; flex-wrap:wrap; }
 
 #toast { position:fixed; bottom:20px; left:20px; background:var(--text); color:#fff; padding:11px 16px; z-index:20;
          border-radius:10px; box-shadow:0 8px 24px #0003; opacity:0; transform:translateY(8px); transition:.2s; pointer-events:none; }
@@ -55,7 +54,7 @@ td.wrap { white-space:normal; min-width:140px; max-width:240px; }
 
 /* ---------- header ---------- */
 header.shell { position:sticky; top:0; z-index:5; background:#1d2433; color:#fff; display:flex; align-items:center;
-               gap:18px; padding:10px 20px; flex-wrap:wrap; box-shadow:0 2px 12px #0003; }
+               gap:18px; padding:10px 20px; flex-wrap:wrap; row-gap:10px; box-shadow:0 2px 12px #0003; }
 .brand { display:flex; align-items:center; gap:10px; color:#fff; text-decoration:none; }
 .brand .logo { width:36px; height:36px; border-radius:10px; background:var(--blue); display:grid; place-items:center; font-size:19px; }
 .brand b { display:block; font-size:15px; }
@@ -67,24 +66,58 @@ header.shell nav a:hover { background:#ffffff1a; color:#fff; }
 header.shell nav a.active { background:#fff; color:var(--text); font-weight:600; }
 .badge { background:var(--red); color:#fff; border-radius:999px; padding:0 7px; font-size:12px; line-height:18px;
          min-width:18px; text-align:center; font-weight:600; }
-header.shell .state { margin-inline-start:auto; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-.st { display:inline-flex; align-items:center; gap:7px; padding:6px 11px; border-radius:999px; background:#ffffff12;
-      color:#d5dae6; font-size:13px; white-space:nowrap; }
-.st i { width:8px; height:8px; border-radius:50%; background:#8a93a6; flex:none; }
-.st.ok i { background:#22c55e; box-shadow:0 0 0 3px #22c55e40; }
-.st.live i { animation:pulse 2s infinite; }
-.st.warn i { background:#f59e0b; }
-.st.bad { background:#ef444426; color:#fecaca; } .st.bad i { background:#ef4444; }
-.st.switch { cursor:pointer; user-select:none; }
-.st.switch input { accent-color:#22c55e; margin:0; cursor:pointer; }
-.st.switch.on { background:#16a34a40; color:#bbf7d0; }
-.st.switch.disabled { opacity:.5; cursor:not-allowed; }
-header.shell #listenerBtn { border:none; padding:7px 14px; font-weight:600; }
+header.shell .state { margin-inline-start:auto; display:flex; gap:8px; align-items:center; }
+header.shell #listenerBtn { border:none; padding:8px 16px; font-weight:600; border-radius:999px; }
 header.shell #listenerBtn.stop { background:#ffffff1a; color:#fecaca; }
+header.shell #listenerBtn.stop:hover { background:#ef444433; }
+
+/* status button + its dropdown */
+.status-menu { position:relative; }
+.status-btn { display:inline-flex; align-items:center; gap:8px; border:1px solid #ffffff1f; background:#ffffff12;
+              color:#e6e9f2; border-radius:999px; padding:7px 14px; font-size:13px; white-space:nowrap; }
+.status-btn:hover { background:#ffffff1f; filter:none; }
+.status-btn i, .dd-row i { width:9px; height:9px; border-radius:50%; background:#8a93a6; flex:none; }
+.status-btn.ok i, .dd-row.ok i { background:#22c55e; box-shadow:0 0 0 3px #22c55e40; }
+.status-btn.live i { animation:pulse 2s infinite; }
+.status-btn.warn i, .dd-row.warn i { background:#f59e0b; }
+.status-btn.bad { background:#ef444426; border-color:#ef444466; color:#fecaca; }
+.status-btn.bad i, .dd-row.bad i { background:#ef4444; }
+.status-btn .caret { color:#aab2c5; font-size:11px; }
+.status-btn .tag { font-style:normal; font-size:11px; padding:1px 7px; border-radius:999px; background:#ffffff1a; color:#d5dae6; }
+.status-btn .tag.auto { background:#16a34a40; color:#bbf7d0; }
+
+.dropdown { position:absolute; top:calc(100% + 8px); inset-inline-end:0; width:320px; background:var(--card); color:var(--text);
+            border:1px solid var(--line); border-radius:var(--radius); box-shadow:0 12px 32px #1d243340; padding:6px; z-index:10; }
+.dd-head { display:flex; justify-content:space-between; align-items:center; color:var(--muted); font-size:12px;
+           font-weight:600; padding:8px 10px 4px; }
+.dd-head a { color:var(--blue); text-decoration:none; font-weight:400; }
+.dd-row { display:grid; grid-template-columns:auto auto 1fr; align-items:center; column-gap:8px; padding:7px 10px; border-radius:8px; }
+.dd-row:hover { background:var(--soft); }
+.dd-row b { font-weight:600; font-size:13px; }
+.dd-row small { grid-column:3; color:var(--muted); font-size:12px; }
+.dd-row.bad small { color:var(--red); }
+.dd-row.off { opacity:.55; }
+.dd-switch { display:flex; align-items:center; gap:10px; margin-top:6px; padding:10px; border-top:1px solid var(--line);
+             cursor:pointer; user-select:none; }
+.dd-switch > span:first-child { flex:1; }
+.dd-switch b { display:block; font-size:13px; }
+.dd-switch small { color:var(--muted); font-size:12px; }
+.dd-switch input { position:absolute; opacity:0; pointer-events:none; }
+.dd-switch .knob { width:38px; height:22px; border-radius:999px; background:#cfd4de; position:relative; flex:none; transition:.15s; }
+.dd-switch .knob::after { content:""; position:absolute; top:3px; inset-inline-start:3px; width:16px; height:16px;
+                          border-radius:50%; background:#fff; box-shadow:0 1px 2px #0003; transition:.15s; }
+.dd-switch.on .knob { background:var(--green); }
+.dd-switch.on .knob::after { inset-inline-start:19px; }
+.dd-switch input:focus-visible + .knob { outline:2px solid var(--blue); outline-offset:2px; }
+.dd-switch.disabled { opacity:.5; cursor:not-allowed; }
 @keyframes pulse { 0%,100% { box-shadow:0 0 0 3px #22c55e40; } 50% { box-shadow:0 0 0 6px #22c55e00; } }
 
-@media (max-width:1000px) {
-  header.shell .state { margin-inline-start:0; width:100%; }
+@media (max-width:1150px) {
+  header.shell nav a span { display:none; }  /* icons only, the label stays in the tooltip */
+}
+@media (max-width:700px) {
+  header.shell .state { margin-inline-start:0; width:100%; justify-content:space-between; }
+  .dropdown { inset-inline-end:auto; inset-inline-start:0; }
 }
 @media (max-width:600px) {
   header.shell, main { padding-left:16px; padding-right:16px; }

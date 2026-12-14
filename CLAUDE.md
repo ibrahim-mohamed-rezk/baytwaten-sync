@@ -187,8 +187,9 @@ UI text is Egyptian Arabic, RTL.
   and "افتح القطعة" links (`/?q=<plot>`). What's shown while the page is visible counts as read. The header's 🔔 link
   shows unread important ones.
 - `app/static/shell.js` + `shell.css` (served under `/static`): shared by every page.
-  - The header: nav links (`LINKS`, each with an optional badge), live status (listener, madinty configured, queue),
-    the auto-mode switch and the ▶/⏸ listener button. It polls `/api/state` every 5s; pages subscribe with `Shell.onState(fn)`.
+  - The header is one row: brand, nav links (`LINKS`, each with an optional badge; icons only below 1150 px), one status
+    button that sums up the worst state ("كله شغال · N مصادر", a source in trouble, "واقف", plus queue and ⚡ تلقائي tags),
+    and the ▶/⏸ button. The status button opens a dropdown with every source, madinty and the auto-mode switch. It polls `/api/state` every 5s; pages subscribe with `Shell.onState(fn)`.
   - Helpers `$`, `esc`, `t12` (12-hour clock with ص/م, used for every time shown), `api`, `toast`, `STATUS`.
   - Adding a page: one `LINKS` entry plus one `FileResponse` route in `main.py`.
   - A refresh reopens the same view on every page. Each page keeps its tab/filter/day/search/sort in the URL

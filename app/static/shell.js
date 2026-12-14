@@ -108,39 +108,61 @@ const Shell = (() => {
   document.body.insertAdjacentHTML("afterbegin", `
   <header class="shell">
     <a class="brand" href="/"><span class="logo">🏗</span><span><b>بيت الوطن</b><small>مزامنة الحجوزات مع مدينتي</small></span></a>
-    <nav>${LINKS.map(l => `<a href="${l.href === here ? l.href + location.search : l.href + Restore.last(l.href)}" class="${l.href === here ? "active" : ""}">${l.icon} <span>${l.label}</span>
+    <nav>${LINKS.map(l => `<a href="${l.href === here ? l.href + location.search : l.href + Restore.last(l.href)}" class="${l.href === here ? "active" : ""}" title="${l.label}">${l.icon} <span>${l.label}</span>
       <b class="badge" data-badge="${l.href}" title="${esc(l.hint || "")}" hidden></b></a>`).join("")}</nav>
     <div class="state">
-      <span id="stSources"><span class="st">…</span></span>
-      <span class="st" id="stDash"><i></i><span>…</span></span>
-      <span class="st" id="stQueue" title="بيشوف القطع المنتظرة لو كانت اتحجزت في الداشبورد خلاص" hidden>🔄 <span></span></span>
-      <label class="st switch" id="stAuto" title="تحديث الداشبورد تلقائي للقطع المطابقة 100%">
-        <input type="checkbox" id="autoMode"><span>تحديث تلقائي</span></label>
+      <div class="status-menu" id="statusMenu">
+        <button type="button" id="statusBtn" class="status-btn" aria-haspopup="true" aria-expanded="false">
+          <i></i><span id="statusText">…</span>
+          <em class="tag" id="statusQueue" title="بيشوف القطع المنتظرة لو كانت اتحجزت في الداشبورد خلاص" hidden></em>
+          <em class="tag auto" id="statusAuto" title="تحديث الداشبورد تلقائي شغال" hidden>⚡ تلقائي</em>
+          <span class="caret">▾</span>
+        </button>
+        <div class="dropdown" id="statusDrop" hidden>
+          <div class="dd-head">المصادر <a href="/sources">التفاصيل ←</a></div>
+          <div id="ddSources"></div>
+          <div class="dd-head">مدينتي</div>
+          <div id="ddDash"></div>
+          <label class="dd-switch" id="stAuto" title="تحديث الداشبورد تلقائي للقطع المطابقة 100%">
+            <span><b>تحديث تلقائي</b><small>يحجز في مدينتي القطع المطابقة 100% من غير ما تدوس</small></span>
+            <input type="checkbox" id="autoMode"><span class="knob"></span></label>
+        </div>
+      </div>
       <button id="listenerBtn">…</button>
     </div>
   </header>`);
 
-  const chip = (id, cls, text, title = "") => {
-    const el = $(id);
-    el.className = "st " + cls;
-    el.lastElementChild.textContent = text;
-    el.title = title;
-  };
+  const ICONS = { telegram: "✈️", eltaiseer: "🌐", rabie: "👷" };
+  const row = (cls, icon, label, detail) =>
+    `<div class="dd-row ${esc(cls)}"><i></i><span class="ic">${icon}</span><b>${esc(label)}</b><small>${esc(detail || "")}</small></div>`;
+  const ago = iso => iso ? `آخر حجز ${t12(iso)}` : "";
 
   function paint(s) {
-    $("stSources").innerHTML = (s.sources || []).map(source => {
-      const cls = source.state === "ok" ? "ok live" : source.state;
-      const icon = {telegram:"✈️", eltaiseer:"🌐", rabie:"🛰"}[source.name] || "🛰";
-      const title = source.error || source.detail || (source.last_event_at ? `آخر حجز ${t12(source.last_event_at)}` : "");
-      return `<span class="st ${esc(cls)}"${title ? ` title="${esc(title)}"` : ""}><i></i><span>${icon} ${esc(source.label)}</span></span>`;
-    }).join("");
-    if (s.dashboard_configured) chip("stDash", "ok", "مدينتي جاهزة", s.dashboard_url);
-    else chip("stDash", "warn", "مدينتي مش متظبطة", "اكتب بيانات الدخول في .env");
-    $("stQueue").hidden = !s.queue;
-    $("stQueue").lastElementChild.textContent = `بيراجع… (${s.queue})`;
+    const sources = s.sources || [];
+    $("ddSources").innerHTML = sources.map(src => row(src.state, ICONS[src.name] || "🛰", src.label,
+      src.error || src.detail || (src.state === "off" ? "مقفول" : ago(src.last_event_at)))).join("");
+    $("ddDash").innerHTML = s.dashboard_configured
+      ? row("ok", "🏢", "مدينتي جاهزة", s.queue ? `بيراجع ${s.queue} قطعة…` : "")
+      : row("warn", "🏢", "مدينتي مش متظبطة", "اكتب بيانات الدخول في .env");
+
+    // the button sums everything up: worst state first
+    const on = sources.filter(x => x.state !== "off"), bad = on.filter(x => x.state === "bad");
+    const warn = on.filter(x => x.state === "warn");
+    let cls = "ok", text = "كله شغال";
+    if (!s.sources_running) { cls = "idle"; text = "واقف"; }
+    else if (bad.length) { cls = "bad"; text = bad.length === on.length ? "كل المصادر واقعة" : `${bad.map(x => x.label).join(" و ")} فيه مشكلة`; }
+    else if (warn.length) { cls = "warn"; text = `${warn.map(x => x.label).join(" و ")} متأخر`; }
+    if (!s.dashboard_configured && cls === "ok") { cls = "warn"; text = "مدينتي مش متظبطة"; }
+    else if (cls === "ok") text = `كله شغال · ${on.length} مصادر`;
+    $("statusBtn").className = "status-btn " + cls + (cls === "ok" ? " live" : "");
+    $("statusText").textContent = text;
+    $("statusQueue").hidden = !s.queue;
+    $("statusQueue").textContent = `🔄 ${s.queue}`;
+    $("statusAuto").hidden = !s.auto_mode;
+
     $("autoMode").checked = s.auto_mode;
     $("autoMode").disabled = !s.dashboard_configured;
-    $("stAuto").className = "st switch" + (s.auto_mode ? " on" : "") + (s.dashboard_configured ? "" : " disabled");
+    $("stAuto").className = "dd-switch" + (s.auto_mode ? " on" : "") + (s.dashboard_configured ? "" : " disabled");
     const b = $("listenerBtn");
     if (!b._busy) { b.textContent = s.sources_running ? "⏸ إيقاف" : "▶ تشغيل"; b.className = s.sources_running ? "stop" : "primary"; }
     for (const l of LINKS) {
@@ -149,9 +171,15 @@ const Shell = (() => {
     }
   }
 
+  // the status dropdown: opens on click, closes on outside click or Esc
+  const setOpen = open => { $("statusDrop").hidden = !open; $("statusBtn").setAttribute("aria-expanded", open); };
+  $("statusBtn").onclick = e => { e.stopPropagation(); setOpen($("statusDrop").hidden); };
+  document.addEventListener("click", e => { if (!$("statusMenu").contains(e.target)) setOpen(false); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") setOpen(false); });
+
   async function refresh() {
     try { state = await api("/api/state"); }
-    catch (e) { $("stSources").innerHTML = `<span class="st bad" title="${esc(e.message)}"><i></i><span>السيرفر مش شغال</span></span>`; throw e; }
+    catch (e) { $("statusBtn").className = "status-btn bad"; $("statusText").textContent = "السيرفر مش شغال"; throw e; }
     paint(state);
     for (const fn of subs) await fn(state);
     return state;
