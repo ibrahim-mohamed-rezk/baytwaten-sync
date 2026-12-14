@@ -463,6 +463,11 @@ def compare_page():
     return FileResponse(STATIC / "compare.html")
 
 
+@app.get("/sources")
+def sources_page():
+    return FileResponse(STATIC / "sources.html")
+
+
 @app.get("/api/state")
 def state():
     today = datetime.now(db.TZ).date().isoformat()

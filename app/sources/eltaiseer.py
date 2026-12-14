@@ -167,7 +167,7 @@ class EltaiseerSource:
             event_id = max([int(db.get_setting('eltaiseer_since_event', 0))] + [int(e['id']) for e in events])
             sync = data.get('sync') or {}
             age = float(sync.get('max_age_s', 0))
-            detail = f'بيانات التيسير متأخرة {int(age // 60)} دقيقة' if sync.get('healthy') is False or age > 900 else None
+            detail = f'بيانات التيسير متأخرة {int(age // 60)} دقيقة' if sync.get('healthy') is False or age > 1800 else None  # max_age_s is its slowest zone; 15 min is normal
             return rows, zones, server_time, event_id, detail
         except UnknownZone:
             raise

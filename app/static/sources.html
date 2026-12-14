@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>المصادر – بيت الوطن</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+  main { max-width:900px; }
+  .source-card { padding:18px; margin-bottom:14px; }
+  .source-head, .backfill { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .source-head h2 { margin:0; font-size:18px; }
+  .source-status { padding:3px 9px; border-radius:999px; background:var(--soft); }
+  .source-status.ok { color:var(--green); }
+  .source-status.warn { color:var(--amber); }
+  .source-status.bad, .source-detail.bad { color:var(--red); }
+  .source-switch { display:inline-flex; gap:6px; align-items:center; cursor:pointer; }
+  .source-switch input { accent-color:var(--green); }
+  .source-meta { display:flex; gap:16px; flex-wrap:wrap; margin:16px 0; color:var(--muted); }
+  .source-meta b { color:var(--text); }
+  .source-detail { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .backfill { border-top:1px solid var(--line); padding-top:14px; margin-top:14px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="page-head"><h1>🛰 المصادر</h1></div>
+  <div class="alert err" id="loadError" hidden></div>
+  <div id="sources"></div>
+</main>
+<script src="/static/shell.js"></script>
+<script>
+const SOURCE_STATUS = { ok:"شغال", warn:"واقف", bad:"فيه مشكلة", off:"مقفول" };
+// warn with the source running means late data, not stopped
+const statusText = s => s.state === "warn" && s.running ? "شغال بس متأخر" : SOURCE_STATUS[s.state];
+let cardKey = null;
+let backfillDay = /^\d{4}-\d{2}-\d{2}$/.test(param("day")) ? param("day") : "";
+
+function renderSources(s) {
+  if (!backfillDay) {
+    const yesterday = new Date(s.today + "T12:00:00Z");
+    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+    backfillDay = yesterday.toISOString().slice(0, 10);
+  }
+  setParam("day", backfillDay);
+  const sources = s.sources || [], key = sources.map(source => source.name).join(",");
+  if (key !== cardKey) {
+    cardKey = key;
+    $("sources").innerHTML = sources.map(source => `
+      <section class="card source-card" data-source="${esc(source.name)}">
+        <div class="source-head">
+          <h2>${source.name === "telegram" ? "✈️" : source.name === "eltaiseer" ? "🌐" : "🛰"} ${esc(source.label)}</h2>
+          <span data-status></span><span class="grow"></span>
+          <label class="source-switch"><input type="checkbox" data-toggle aria-label="${esc(source.label)}"><span data-switch-label></span></label>
+        </div>
+        <div class="source-meta">
+          <span>آخر حجز جه منه: <b data-event></b></span>
+          <span>آخر مرة اشتغل تمام: <b data-ok></b></span>
+          <span>حجوزات النهارده: <b data-count>…</b></span>
+        </div>
+        <div class="source-detail" data-detail hidden></div>
+        ${source.name === "eltaiseer" ? `<div class="backfill">
+          <label>اليوم <input type="date" id="backfillDay" value="${esc(backfillDay)}" required></label>
+          <button class="primary" id="backfillBtn">📥 هات حجوزات اليوم ده من التيسير</button>
+        </div>` : ""}
+      </section>`).join("");
+  }
+  for (const card of $("sources").children) {
+    const source = sources.find(item => item.name === card.dataset.source);
+    const status = card.querySelector("[data-status]");
+    status.className = "source-status " + source.state;
+    status.textContent = statusText(source) || source.state;
+    const toggle = card.querySelector("[data-toggle]");
+    if (!toggle.disabled) toggle.checked = source.enabled;
+    card.querySelector("[data-switch-label]").textContent = source.enabled ? "شغّال" : "مقفول";
+    card.querySelector("[data-event]").textContent = t12(source.last_event_at) || "—";
+    card.querySelector("[data-ok]").textContent = t12(source.last_ok_at) || "—";
+    const detail = card.querySelector("[data-detail]");
+    detail.textContent = source.error || source.detail || "";
+    detail.hidden = !detail.textContent;
+    detail.classList.toggle("bad", source.state === "bad");
+  }
+}
+
+$("sources").addEventListener("change", async e => {
+  if (e.target.id === "backfillDay") {
+    if (e.target.value && e.target.validity.valid) {
+      backfillDay = e.target.value;
+      setParam("day", backfillDay);
+    }
+    return;
+  }
+  if (!e.target.matches("[data-toggle]")) return;
+  const toggle = e.target, name = toggle.closest("[data-source]").dataset.source;
+  toggle.disabled = true;
+  try { await api(`/api/sources/${encodeURIComponent(name)}/${toggle.checked ? "on" : "off"}`, "POST"); }
+  catch (err) { toast("⚠️ " + err.message); }
+  finally { toggle.disabled = false; }
+  await Shell.refresh().catch(err => toast("⚠️ " + err.message));
+});
+
+$("sources").addEventListener("click", async e => {
+  if (e.target.id !== "backfillBtn") return;
+  const picker = $("backfillDay"), button = e.target;
+  if (!picker.reportValidity()) return;
+  backfillDay = picker.value;
+  setParam("day", backfillDay);
+  button.disabled = true;
+  try {
+    const r = await api(`/api/sources/eltaiseer/backfill?day=${encodeURIComponent(backfillDay)}`, "POST");
+    toast(`رجعت ${r.added} قطعة جديدة و${r.confirmed} كانت عندنا`);
+  } catch (err) { toast("⚠️ " + err.message); }
+  finally { button.disabled = false; }
+  await Shell.refresh().catch(err => toast("⚠️ " + err.message));
+});
+
+Shell.onState(async s => {
+  renderSources(s);
+  try {
+    const rows = await api(`/api/plots?day=${encodeURIComponent(s.today)}`);
+    for (const card of $("sources").children) {
+      card.querySelector("[data-count]").textContent = rows.filter(row =>
+        (row.sources || "").split(",").includes(card.dataset.source)).length;
+    }
+    $("loadError").hidden = true;
+  } catch (err) {
+    $("loadError").hidden = false;
+    $("loadError").textContent = "⚠️ " + err.message;
+  }
+});
+Shell.refresh().catch(err => {
+  $("loadError").hidden = false;
+  $("loadError").textContent = "⚠️ " + err.message;
+});
+</script>
+</body>
+</html>

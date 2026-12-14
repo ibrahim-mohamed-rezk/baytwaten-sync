@@ -90,6 +90,7 @@ const Shell = (() => {
   // to add a page: one entry here, one FileResponse route in app/main.py
   const LINKS = [
     { href: "/", icon: "📋", label: "الحجوزات" },
+    { href: "/sources", icon: "🛰", label: "المصادر", badge: s => (s.sources || []).filter(x => x.state === "bad").length, hint: "مصادر فيها مشكلة" },
     { href: "/compare", icon: "📊", label: "مقارنة مع مدينتي",
       badge: s => s.compare?.wrong, hint: "حجوزات النهارده في مدينتي من غير رسالة تليجرام" },
     { href: "/unparsed", icon: "📨", label: "رسايل مااتقرتش",
@@ -109,7 +110,7 @@ const Shell = (() => {
     <nav>${LINKS.map(l => `<a href="${l.href === here ? l.href + location.search : l.href + Restore.last(l.href)}" class="${l.href === here ? "active" : ""}">${l.icon} <span>${l.label}</span>
       <b class="badge" data-badge="${l.href}" title="${esc(l.hint || "")}" hidden></b></a>`).join("")}</nav>
     <div class="state">
-      <span class="st" id="stListener"><i></i><span>…</span></span>
+      <span id="stSources"><span class="st">…</span></span>
       <span class="st" id="stDash"><i></i><span>…</span></span>
       <span class="st" id="stQueue" title="بيشوف القطع المنتظرة لو كانت اتحجزت في الداشبورد خلاص" hidden>🔄 <span></span></span>
       <label class="st switch" id="stAuto" title="تحديث الداشبورد تلقائي للقطع المطابقة 100%">
@@ -126,11 +127,12 @@ const Shell = (() => {
   };
 
   function paint(s) {
-    const L = s.listener;
-    if (L.error) chip("stListener", "bad", "القناة: فيه مشكلة", L.error);
-    else if (L.running) chip("stListener", "ok live", "بيسمع القناة",
-      L.last_message_at ? "آخر رسالة " + t12(L.last_message_at) : "");
-    else chip("stListener", "warn", "القناة واقفة", "مش بيقرا رسايل جديدة لحد ما تدوس تشغيل");
+    $("stSources").innerHTML = (s.sources || []).map(source => {
+      const cls = source.state === "ok" ? "ok live" : source.state;
+      const icon = source.name === "telegram" ? "✈️" : source.name === "eltaiseer" ? "🌐" : "🛰";
+      const title = source.error || source.detail || (source.last_event_at ? `آخر حجز ${t12(source.last_event_at)}` : "");
+      return `<span class="st ${esc(cls)}"${title ? ` title="${esc(title)}"` : ""}><i></i><span>${icon} ${esc(source.label)}</span></span>`;
+    }).join("");
     if (s.dashboard_configured) chip("stDash", "ok", "مدينتي جاهزة", s.dashboard_url);
     else chip("stDash", "warn", "مدينتي مش متظبطة", "اكتب بيانات الدخول في .env");
     $("stQueue").hidden = !s.queue;
@@ -139,7 +141,7 @@ const Shell = (() => {
     $("autoMode").disabled = !s.dashboard_configured;
     $("stAuto").className = "st switch" + (s.auto_mode ? " on" : "") + (s.dashboard_configured ? "" : " disabled");
     const b = $("listenerBtn");
-    if (!b._busy) { b.textContent = L.running ? "⏸ إيقاف" : "▶ تشغيل"; b.className = L.running ? "stop" : "primary"; }
+    if (!b._busy) { b.textContent = s.sources_running ? "⏸ إيقاف" : "▶ تشغيل"; b.className = s.sources_running ? "stop" : "primary"; }
     for (const l of LINKS) {
       const el = document.querySelector(`[data-badge="${l.href}"]`), n = l.badge?.(s) || 0;
       el.hidden = !n; el.textContent = n;
@@ -148,7 +150,7 @@ const Shell = (() => {
 
   async function refresh() {
     try { state = await api("/api/state"); }
-    catch (e) { chip("stListener", "bad", "السيرفر مش شغال", e.message); throw e; }
+    catch (e) { $("stSources").innerHTML = `<span class="st bad" title="${esc(e.message)}"><i></i><span>السيرفر مش شغال</span></span>`; throw e; }
     paint(state);
     for (const fn of subs) await fn(state);
     return state;
@@ -158,8 +160,24 @@ const Shell = (() => {
     const b = $("listenerBtn");
     b.disabled = b._busy = true;
     try {
-      if (state.listener.running) { await api("/api/listener/stop", "POST"); toast("⏸ اتوقف"); }
-      else { b.textContent = "بيشغّل…"; const r = await api("/api/listener/start", "POST"); toast(`▶ اشتغل – جاب ${r.caught_up} رسالة فاتت`); }
+      if (!state) await refresh();
+      if (state.sources_running) { await api("/api/listener/stop", "POST"); toast("⏸ اتوقف"); }
+      else {
+        b.textContent = "بيشغّل…";
+        const r = await api("/api/listener/start", "POST");
+        const messages = [`▶ اشتغل – جاب ${r.caught_up} حجز فاتوا`];
+        for (const [name, error] of Object.entries(r.errors || {})) {
+          const label = state.sources?.find(source => source.name === name)?.label || name;
+          messages.push(`⚠️ ${label}: ${error}`);
+        }
+        // Let each result remain visible before showing the next source's error.
+        const showNext = () => {
+          const message = messages.shift();
+          toast(message);
+          if (messages.length) setTimeout(showNext, Math.max(2500, message.length * 60) + 200);
+        };
+        showNext();
+      }
     } catch (err) { toast("⚠️ " + err.message); }
     b.disabled = b._busy = false;
     await refresh().catch(() => {});

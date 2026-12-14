@@ -73,7 +73,7 @@
 <body>
 <main>
   <div class="page-head">
-    <div><h1>📋 حجوزات التليجرام</h1><p>كل رسالة "تم حجز قطعة" من القناة، وحالتها في مدينتي.</p></div>
+    <div><h1>📋 الحجوزات</h1><p>كل حجز جه من المصادر (التليجرام والتيسير)، وحالته في مدينتي.</p></div>
   </div>
   <div id="errorBox" class="alert err"></div>
   <div id="missingBox" class="alert">
@@ -164,9 +164,9 @@ function renderTabs() {
 
 function renderState(s) {
   state = s;
-  const L = s.listener;
-  $("errorBox").style.display = L.error ? "block" : "none";
-  $("errorBox").textContent = L.error ? "⚠️ " + L.error : "";
+  const errors = (s.sources || []).filter(source => source.state === "bad" && source.error);
+  $("errorBox").style.display = errors.length ? "block" : "none";
+  $("errorBox").innerHTML = errors.map(source => `<div>⚠️ ${esc(source.label)}: ${esc(source.error)}</div>`).join("");
   $("missingBox").style.display = state.missing.length ? "block" : "none";
   const gapKey = state.missing.join(",");
   if ($("missingText")._key !== gapKey) {  // re-render only on change, so a click isn't lost to the 5s poll
@@ -307,15 +307,19 @@ async function loadRows() {
     } else {
       act.push(`<button data-a="reset">رجّعه منتظر</button>`);
     }
-    const tg = tgLink(r.msg_id);
+    const tg = r.msg_id > 0 ? tgLink(r.msg_id) : null;
+    const sourceChips = (r.sources || "").split(",").filter(Boolean).map(name => {
+      const label = state?.sources?.find(source => source.name === name)?.label || name;
+      return `<span class="source-chip" title="${esc(label)}">${name === "telegram" ? "✈️" : name === "eltaiseer" ? "🌐" : "🛰"}</span>`;
+    }).join("");
     if (tg) act.push(`<a class="tg-btn" href="${tg}" title="افتح رسالة القطعة دي في برنامج التليجرام">✈️ تليجرام</a>`);
     if (state?.dashboard_url) act.push(`<a class="link" target="_blank" href="${state.dashboard_url}?q=${encodeURIComponent(r.plot)}&per_page=500">افتح ↗</a>`);
     return `<tr data-id="${r.id}" class="${isNew ? "new" : ""}">
-      <td>${when(r.posted_at)}</td><td class="muted">${esc(r.msg_id)}</td><td>${esc(r.day_count)}</td>
+      <td>${when(r.posted_at)}</td><td class="muted">${r.msg_id < 0 ? "—" : esc(r.msg_id)}</td><td>${esc(r.day_count)}</td>
       <td>${esc(r.city)}</td><td class="wrap">${esc(r.sector)}</td><td class="wrap">${esc(r.block)}</td>
       <td class="plotno" title="اضغط للنسخ">${esc(r.plot)}</td>
       <td>${r.area ? esc(r.area) + " م²" : ""}</td><td>${esc(r.features)}</td><td>${esc(r.down_payment)}</td>
-      <td><span class="status s-${r.status}">${STATUS[r.status]}</span>${r.note ? `<div class="note">${esc(r.note)}</div>` : ""}</td>
+      <td><span class="status s-${r.status}">${STATUS[r.status]}</span>${sourceChips}${r.note ? `<div class="note">${esc(r.note)}</div>` : ""}</td>
       <td>${r.status === "done" ? when(r.done_at) : ""}</td>
       <td><div class="actions">${act.join("")}</div></td></tr>`;
   }).join("");

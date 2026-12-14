@@ -46,6 +46,8 @@ td.wrap { white-space:normal; min-width:140px; max-width:240px; }
 .status { display:inline-block; font-size:12px; padding:3px 9px; border-radius:999px; color:#fff; }
 .s-pending { background:var(--amber); } .s-done { background:var(--green); }
 .s-failed { background:var(--red); } .s-rejected, .s-duplicate { background:var(--gray); }
+.source-chip { display:inline-block; margin-inline-start:4px; padding:1px 5px; border-radius:999px; background:var(--soft); font-size:11px; }
+#stSources { display:inline-flex; gap:8px; flex-wrap:wrap; }
 
 #toast { position:fixed; bottom:20px; left:20px; background:var(--text); color:#fff; padding:11px 16px; z-index:20;
          border-radius:10px; box-shadow:0 8px 24px #0003; opacity:0; transform:translateY(8px); transition:.2s; pointer-events:none; }

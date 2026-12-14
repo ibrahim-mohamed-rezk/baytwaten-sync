@@ -95,6 +95,9 @@ class Sources:
         states = []
         for item in self.items:
             health = item.health()
+            if not health['last_event_at']:  # in memory only: after a restart, read it back from the rows
+                last = db.q('SELECT MAX(posted_at) t FROM plots WHERE source=?', (item.name,))
+                health = dict(health, last_event_at=last[0]['t'] if last else None)
             error = self._errors.get(item.name) or health['error']
             enabled = self.enabled(item.name)
             if not enabled:
