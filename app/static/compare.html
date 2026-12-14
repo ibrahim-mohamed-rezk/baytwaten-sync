@@ -39,6 +39,7 @@
   .loading { padding:40px; text-align:center; color:var(--muted); }
   .sums { display:grid; gap:4px; margin:-4px 0 14px; color:var(--muted); font-size:13px; }
   .sums b { color:var(--text); }
+  .sub { display:block; color:var(--muted); font-size:12px; }
 </style>
 </head>
 <body>
@@ -61,10 +62,79 @@
   <div id="notConfigured" class="alert" hidden>الربط مع مدينتي لسه مش متظبط، فمش هينفع أقارن.</div>
   <div id="result"><div class="loading">بيقارن…</div></div>
   <p class="muted" id="checkedAt"></p>
+  <section>
+    <div class="page-head">
+      <h2>🏛 مدينتي مقابل الموقع الرسمي</h2>
+      <span class="grow"></span>
+      <span class="muted" id="officialTime"></span>
+      <button class="primary" id="officialRun">🔎 افحص دلوقتي</button>
+    </div>
+    <div id="officialResult"></div>
+  </section>
 </main>
 
 <script src="/static/shell.js"></script>
 <script>
+let officialData = null;
+function renderOfficial(r) {
+  officialData = r;
+  $("officialTime").textContent = r ? "آخر فحص " + t12(r.checked_at) : "";
+  if (!r) { $("officialResult").innerHTML = ""; return; }
+  const metric = (label, n) => `<div class="card metric blue"><span>${label} ${n}</span></div>`;
+  const table = action => `<div style="overflow:auto"><table><thead><tr><th>رقم القطعة</th><th>المدينة</th><th>المنطقة</th>
+    <th>المربع</th><th>المساحة</th><th>آخر تغيير رسمي</th><th></th></tr></thead><tbody>
+    ${r[action].map((p, i) => `<tr><td class="plot">${esc(p.plot)}</td><td>${esc(p.city)}</td><td class="wrap">${esc(p.region)}</td>
+      <td class="wrap">${esc(p.square)}</td><td>${esc(p.area)}</td><td>${esc(t12(p.status_since))}<span class="sub">${esc((p.status_since || "").slice(0, 10))}</span></td>
+      <td><button data-official-action="${action}" data-index="${i}">${action === "reserve" ? "احجز في مدينتي" : "رجّعها متاحة"}</button></td></tr>`).join("")}
+    </tbody></table></div>`;
+  $("officialResult").innerHTML = `<div class="cards">
+    ${metric("اتربطت", r.matched)}${metric("مش متربطة", r.unmatched)}
+    ${metric("محجوزة رسمي ومتاحة عندنا", r.reserve.length)}${metric("متاحة رسمي ومحجوزة عندنا", r.release.length)}</div>
+    ${r.reserve.length ? '<p><button class="primary" data-official-action="all">احجز الكل</button></p>' : ""}
+    ${group("amber", "محجوزة رسمي ومتاحة عندنا", "", r.reserve, table("reserve"), true)}
+    ${group("red", "متاحة رسمي ومحجوزة عندنا", "", r.release, table("release"), true)}
+    ${group("blue", "مش متربطة", "", r.aliases, `<div style="overflow:auto"><table><thead><tr><th>المدينة</th><th>الحي / المنطقة</th>
+      <th>المنطقة في مدينتي</th><th>القطع</th><th></th></tr></thead><tbody>
+      ${r.aliases.map((a, i) => `<tr><td>${esc(a.city)}</td><td class="wrap">${esc(a.sector)}</td><td class="wrap">${esc(a.region)}</td>
+      <td>${a.plots}</td><td><button data-official-action="alias" data-index="${i}">اربط</button></td></tr>`).join("")}</tbody></table></div>`, true)}
+    ${group("gray", "مش متربطة", "", r.unmatched_examples || [], `<div style="overflow:auto"><table><thead><tr>
+      <th>المدينة</th><th>الحي / المنطقة</th><th>المربع</th><th>رقم القطعة</th><th>المساحة</th></tr></thead><tbody>
+      ${(r.unmatched_examples || []).map(p => `<tr><td>${esc(p.city)}</td><td class="wrap">${esc(p.sector)}</td>
+      <td class="wrap">${esc(p.block)}</td><td>${esc(p.plot)}</td><td>${esc(p.area)}</td></tr>`).join("")}</tbody></table></div>`, false)}`;
+}
+
+$("officialRun").onclick = async () => {
+  const b = $("officialRun");
+  b.disabled = true;
+  try { renderOfficial(await api("/api/official/check", "POST")); }
+  catch (e) { toast("⚠️ " + e.message, false); }
+  finally { b.disabled = false; }
+  Shell.refresh().catch(() => {});
+};
+$("officialResult").onclick = async e => {
+  const b = e.target.closest("button[data-official-action]");
+  if (!b) return;
+  const action = b.dataset.officialAction, i = Number(b.dataset.index);
+  let path;
+  if (action === "all") path = "/api/official/fix-all";
+  else if (action === "alias") path = "/api/official/alias?" + new URLSearchParams(officialData.aliases[i]);
+  else {
+    const p = officialData[action][i];
+    if (action === "release" && !confirm(`القطعة ${p.plot} هترجع متاحة في مدينتي. متأكد؟`)) return;
+    path = "/api/official/fix?" + new URLSearchParams({dashboard_id: p.dashboard_id, action,
+      ...(action === "release" ? {confirm: 1} : {})});
+  }
+  b.disabled = true;
+  try {
+    await api(path, "POST");
+    if (action === "alias") renderOfficial(await api("/api/official/check", "POST"));
+    else renderOfficial(await api("/api/official"));
+  } catch (err) { toast("⚠️ " + err.message, false); }
+  finally { b.disabled = false; }
+  Shell.refresh().catch(() => {});
+};
+api("/api/official").then(renderOfficial).catch(e => toast("⚠️ " + e.message, false));
+
 // madinty's تاريخ الحجز in Cairo time (the server converts it from UTC), with the date only when it's another day
 const dashTime = (d, day) => !d.reserved_local ? esc(d.reserved_at || "")
   : esc((d.reserved_local.slice(0, 10) === day ? "" : d.reserved_local.slice(0, 10) + " ") + t12(d.reserved_local));
@@ -180,6 +250,7 @@ $("day").onchange = run;
 Shell.refresh().then(s => {
   $("day").value = new URLSearchParams(location.search).get("day") || s.today;
   $("day").max = s.today;
+  $("officialRun").disabled = !s.dashboard_configured;
   if (!s.dashboard_configured) { $("notConfigured").hidden = false; $("result").innerHTML = ""; $("runBtn").disabled = true; return; }
   run();
 }).catch(e => { $("result").innerHTML = `<div class="alert err">⚠️ السيرفر مش شغال؟ ${esc(e.message)}</div>`; });

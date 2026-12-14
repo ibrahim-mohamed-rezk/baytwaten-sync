@@ -23,6 +23,7 @@ from .notify import notify, show_windows_toast, unread_important, windows_enable
 from .listener import Listener  # noqa: E402
 from .sources import Sources, TelegramSource  # noqa: E402
 from .sources.eltaiseer import EltaiseerSource  # noqa: E402
+from . import official  # noqa: E402
 from .parser import _AR_NORMALIZE, normalize, why_unparsed  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
@@ -358,6 +359,32 @@ async def compare_loop():
         await asyncio.sleep(COMPARE_EVERY)
 
 
+_official_running = False
+
+
+async def _official_check():
+    global _official_running
+    if _official_running:
+        raise HTTPException(409, "الفحص شغال دلوقتي")
+    _official_running = True
+    try:
+        return await official.run_check(eltaiseer)
+    finally:
+        _official_running = False
+
+
+async def official_loop():
+    await asyncio.sleep(300)
+    while True:
+        if dashboard.is_configured() and not _official_running:
+            try:
+                await _official_check()
+            except Exception as e:
+                notify("error", "مقدرتش أقارن مع الموقع الرسمي", _err(e)[:200],
+                       level="error", important=True, throttle="official")
+        await asyncio.sleep(official.OFFICIAL_EVERY)
+
+
 async def refresh_failed() -> int:
     """READ-ONLY on the dashboard: re-match every row in review, so its note and suggestion follow matching fixes
     (a saved note can say "not found" for a plot that matches now). Never reserves; a confident match that is
@@ -430,7 +457,8 @@ sources = Sources([TelegramSource(listener), eltaiseer])
 @asynccontextmanager
 async def lifespan(app):
     tasks = [asyncio.create_task(worker()), asyncio.create_task(recheck_loop()),
-             asyncio.create_task(compare_loop()), asyncio.create_task(sources.watch())]
+             asyncio.create_task(compare_loop()), asyncio.create_task(sources.watch()),
+             asyncio.create_task(official_loop())]
     if db.get_setting("listener_enabled") == "1":
         result = await sources.start_all()
         labels = {s['name']: s['label'] for s in sources.states()}
@@ -482,6 +510,7 @@ def state():
         "queue": len(_queued),
         "verify_batch": _batch,
         "compare": _last_compare if _last_compare.get("day") == today else None,
+        "official": official.summary(),
         "dashboard_configured": dashboard.is_configured(),
         "dashboard_url": os.environ.get("DASHBOARD_BASE_URL", "").rstrip("/")
                          + f"/{os.environ.get('DASHBOARD_LOCALE', 'ar')}/dashboard/land_plots",
@@ -654,6 +683,55 @@ async def compare(day: str | None = None):
         return await compare_day(day or datetime.now(db.TZ).date().isoformat())
     except Exception as e:
         raise HTTPException(502, f"مش قادر أوصل للداشبورد: {e}")
+
+
+@app.get("/api/official")
+def official_result():
+    return official.last_result()
+
+
+@app.post("/api/official/check")
+async def official_check():
+    if not dashboard.is_configured():
+        raise HTTPException(409, "لازم الربط مع الداشبورد يكون جاهز الأول")
+    try:
+        return await _official_check()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, _err(e))
+
+
+@app.post("/api/official/fix")
+async def official_fix(dashboard_id: str, action: str, confirm: int = 0):
+    if action not in ("reserve", "release") or (action == "release" and confirm != 1):
+        raise HTTPException(400, "لازم تأكد رجوع القطعة متاحة" if action == "release" else "اختيار مش صحيح")
+    try:
+        return await official.fix(eltaiseer, dashboard_id, action)
+    except LookupError as e:
+        raise HTTPException(409, str(e))
+    except Exception as e:
+        raise HTTPException(502, _err(e))
+
+
+@app.post("/api/official/fix-all")
+async def official_fix_all():
+    pairs = (official.last_result() or {}).get("reserve", [])
+    fixed, skipped = 0, 0
+    for pair in pairs:
+        try:
+            await official.fix(eltaiseer, pair['dashboard_id'], 'reserve')
+            fixed += 1
+        except LookupError:
+            skipped += 1
+        await asyncio.sleep(JOB_DELAY)
+    return {"fixed": fixed, "skipped": skipped}
+
+
+@app.post("/api/official/alias")
+def official_alias(city: str, sector: str, region: str):
+    db.set_region_alias(city, sector, region)
+    return {"ok": True}
 
 
 @app.post("/api/plots/{plot_id}/mark-done")

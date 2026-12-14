@@ -3,6 +3,7 @@
 - Search:  GET  /{locale}/dashboard/land_plots?q=<plot>&per_page=500   (full HTML page)
 - Reserve: POST /{locale}/dashboard/land_plots/{id}/update-status      {"status": "reserved"}  (AJAX, JSON)
 """
+import asyncio
 import logging
 import os
 import re
@@ -245,6 +246,23 @@ async def reserved_on(day: str) -> list[dict]:
     return await _all_pages("", status="reserved", reserved_from=day, reserved_to=day)
 
 
+async def all_plots() -> list[dict]:
+    """Read every zone sequentially, deduplicating plots across pages and zones."""
+    out = {}
+    for zone in await zones():
+        for attempt in range(3):  # ~80 requests: one dropped connection must not lose the whole scan
+            try:
+                rows = await _all_pages("", zone_id=zone['id'])
+                break
+            except (httpx.TransportError, httpx.HTTPStatusError):
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(3 * (attempt + 1))
+        for row in rows:
+            out[row['id']] = row
+    return list(out.values())
+
+
 # ---------- reserve (AJAX) ----------
 
 def _ajax_headers() -> dict:
@@ -258,13 +276,19 @@ def _ajax_headers() -> dict:
 
 
 async def reserve(dashboard_id) -> dict:
+    return await set_status(dashboard_id, "reserved")
+
+
+async def set_status(dashboard_id, status: str) -> dict:
+    if status not in {"available", "reserved"}:
+        raise ValueError("Unsupported dashboard status")
     if not _csrf:
         await _get_page("0", 1, 1)  # any page load gives us the CSRF token
     resp = await _request(_env("DASHBOARD_UPDATE_METHOD", "POST"),
                           f"{_prefix()}/land_plots/{dashboard_id}/update-status",
-                          json={"status": "reserved"}, headers=_ajax_headers())
+                          json={"status": status}, headers=_ajax_headers())
     body = resp.json()
-    if not body.get("success") or (body.get("plot") or {}).get("status") != "reserved":
+    if not body.get("success") or (body.get("plot") or {}).get("status") != status:
         raise RuntimeError("الداشبورد مأكدتش الحجز: " + str(body.get("message") or body)[:200])
     return body["plot"]
 
