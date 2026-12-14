@@ -90,6 +90,36 @@ async def test_unreachable_and_unconfigured():
         os.environ["DASHBOARD_BASE_URL"] = "http://fake"
 
 
+async def test_auto_network_error_retries_instead_of_review():
+    """2026-12-13: an auto reservation hit a timeout (empty message) and sat in review with a confident match.
+    A network error now leaves the row pending, and the recheck tries the auto reservation again."""
+    def timeout(request):
+        raise httpx.ReadTimeout("", request=request)
+    use_dashboard(httpx.MockTransport(timeout))
+    p = add_plot("الشيخ زايد", "الحى الأول", "880", 400)
+    await main.approve(p, by="auto")
+    r = row(p)
+    assert r["status"] == "pending" and "ReadTimeout" in r["note"], r
+    assert db.q("SELECT 1 FROM log WHERE action='approve_error' AND plot_id=?", (p,))
+
+    # manual approvals and doubts still go to review, now with a readable message
+    q = add_plot("الشيخ زايد", "الحى الأول", "881", 400)
+    await main.approve(q, by="manual")
+    assert (row(q)["status"], row(q)["note"]) == ("failed", "ReadTimeout")
+    db.update_plot(q, status="rejected")
+
+    use_dashboard(httpx.ASGITransport(app=fake.app))
+    db.set_setting("auto_mode", "1")
+    try:
+        main.enqueue_pending()
+        await drain()
+    finally:
+        db.set_setting("auto_mode", "0")
+    assert (row(p)["status"], row(p)["dashboard_id"]) == ("done", "9500"), row(p)
+    assert fake.POSTS == ["9500"]
+    fake.POSTS.clear()
+
+
 async def test_verify_pending_endpoint():
     use_dashboard(httpx.ASGITransport(app=fake.app))
     # reserved by hand in the dashboard after the message arrived
@@ -273,6 +303,39 @@ async def test_compare_day():
 
     # the header badge carries today's result only
     assert main.state()["compare"] is None
+
+
+async def test_cross_source_rows_merge_on_link():
+    """Different blocks can identify one dashboard plot; only disjoint sources merge."""
+    use_dashboard(httpx.ASGITransport(app=fake.app))
+    first = add_plot("السادات", "المحور المركزى", "964", 500, block="المحور المركزى")
+    same_source = add_plot("السادات", "المحور المركزى", "964", 500, block="المحور المركزى الثانى")
+    r = dict(day_count=None, city="السادات", sector="المحور المركزى", block="المحور المركزى الأول",
+             plot="964", area=500, features=None, down_payment=None, project_reserved=None, project_total=None)
+    second, outcome = db.insert_event("eltaiseer", "9700:reserved", db.now(), r, "official row")
+    assert outcome == "new" and second not in (first, same_source)
+    assert row(first)["ident"] != row(second)["ident"]
+    posts = list(fake.POSTS)
+
+    await main.verify(first)
+    await main.verify(same_source)
+    assert all((row(p)["status"], row(p)["dashboard_id"]) == ("done", "9700")
+               for p in (first, same_source)), "same-source links must stay done"
+    result = await main.verify(second)
+    assert result["status"] == "duplicate", result
+    assert result["note"] == f"نفس القطعة جت من مصدر تاني (#{first})", result
+    assert result["done_at"] is None
+    assert (row(first)["status"], row(first)["sources"]) == ("done", "telegram,eltaiseer")
+    assert row(same_source)["sources"] == "telegram"
+    assert db.q("SELECT detail FROM log WHERE action='merged' AND plot_id=?", (second,)) == [
+        {"detail": f"-> #{first}"}]
+    assert not db.q("SELECT 1 FROM log WHERE action='auto_verified' AND plot_id=?", (second,))
+    assert fake.POSTS == posts, "merging during verify must stay read-only"
+
+    # Sharing any source prevents a merge, even when the source lists differ.
+    overlap = add_plot("السادات", "المحور المركزى", "964", 500, block="المحور المركزى الثالث")
+    await main.verify(overlap)
+    assert (row(overlap)["status"], row(overlap)["dashboard_id"]) == ("done", "9700")
 
 
 async def run():

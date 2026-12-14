@@ -262,6 +262,24 @@ def test_match_letter_suffix_by_area():
     assert [c["id"] for c in match(tg, rows)[0]] != [18230]
 
 
+def test_match_letter_suffix_by_block():
+    """Real review rows (2026-12-11..14): madinty has 565A and 565B with the same area and region, and the channel
+    posted "565" twice. Only the block tells them apart: "منطقة عمرانى 2 - الحى الثانى" is A, the bare sector is B."""
+    region = "منطقة عمرانى 2 جنوب طريق الواحات - الحي الثاني"
+    rows = [{"id": i, "plot": p, "city": "اكتوبر الجديدة", "region": region, "neighborhood": n, "area": 500.0,
+             "status": "reserved"} for i, p, n in [("18641", "565A", "المجاورة A"), ("19278", "565B", "المجاورة B")]]
+    tg = {"city": "أكتوبر الجديدة", "sector": "منطقة عمرانى 2 جنوب طريق الواحات", "plot": "565", "area": 500,
+          "block": "منطقة عمرانى 2  - الحى الثانى"}
+    pool, confident = match(tg, rows)
+    assert [c["id"] for c in pool] == ["18641"] and confident, pool
+    tg["block"] = "منطقة عمرانى 2 جنوب طريق الواحات"
+    pool, confident = match(tg, rows, region)  # the region alias the user taught on 2026-11-10
+    assert [c["id"] for c in pool] == ["19278"] and confident, pool
+    # the hint is only a tie-breaker for that city: another city's identical block names no code
+    tg.update(city="العبور الجديدة")
+    assert not match(tg, [dict(r, city="العبور الجديدة") for r in rows], region)[1]
+
+
 def test_feddan_is_not_a_neighborhood_code():
     """Real المنيا الجديدة row (2026-11-11): block "المجاورة الرابعة بالحى الأول" (code 4) and a madinty region
     "منطقة 1360 فدان بالامتداد" with a bare "157": 1360 is a size, so it must not contradict code 4."""

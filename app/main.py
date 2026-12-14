@@ -8,11 +8,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-from fastapi import FastAPI, HTTPException  # noqa: E402
+from fastapi import FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
@@ -20,6 +21,10 @@ from pydantic import BaseModel  # noqa: E402
 from . import dashboard, db  # noqa: E402
 from .notify import notify, show_windows_toast, unread_important, windows_enabled  # noqa: E402
 from .listener import Listener  # noqa: E402
+from .sources import Sources, TelegramSource  # noqa: E402
+from .sources.eltaiseer import EltaiseerSource  # noqa: E402
+from .sources.rabie import RabieSource  # noqa: E402
+from . import official  # noqa: E402
 from .parser import _AR_NORMALIZE, normalize, why_unparsed  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
@@ -35,6 +40,23 @@ def _get_plot(plot_id: int) -> dict:
     if not rows:
         raise HTTPException(404)
     return rows[0]
+
+
+def _merge_if_linked(plot_id: int, dashboard_id: str) -> bool:
+    """Merge into a done row for the same dashboard plot only when no sources overlap."""
+    plot = _get_plot(plot_id)
+    sources = [s for s in (plot["sources"] or "").split(",") if s]
+    for other in db.q("SELECT id, sources FROM plots WHERE dashboard_id=? AND status='done' "
+                      "AND id!=? ORDER BY id", (dashboard_id, plot_id)):
+        other_sources = {s for s in (other["sources"] or "").split(",") if s}
+        if not sources or not other_sources or not other_sources.isdisjoint(sources):
+            continue
+        for source in sources:
+            db.add_source(other["id"], source)
+        db.log("merged", plot_id, f"-> #{other['id']}")
+        db.update_plot(plot_id, status="duplicate", note=f"نفس القطعة جت من مصدر تاني (#{other['id']})")
+        return True
+    return False
 
 
 SEARCH_TTL = 60      # seconds a search result is reused within a batch
@@ -96,6 +118,17 @@ def _mark_unsure(plot: dict, c: dict) -> None:
                         + ". لو هي نفس القطعة اضغط \"اربط وحدّث\"")
 
 
+def _err(e: Exception) -> str:
+    """httpx timeouts carry no message: say at least which error it was."""
+    return str(e) or type(e).__name__
+
+
+def _transient(e: Exception) -> bool:
+    """madinty unreachable or failing (DNS, connection, timeout, 5xx), as opposed to a doubt about the plot."""
+    return isinstance(e, (httpx.TransportError, OSError)) or (
+        isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500)
+
+
 async def approve(plot_id: int, by: str = "manual", force_id: str | None = None,
                   cached: bool = False, q: str | None = None) -> dict:
     """Find the plot in the dashboard and mark it reserved.
@@ -132,6 +165,8 @@ async def approve(plot_id: int, by: str = "manual", force_id: str | None = None,
             await dashboard.reserve(target["id"])
             _search_cache.pop(plot["plot"], None)
             note = None
+        if _merge_if_linked(plot_id, target["id"]):
+            return _get_plot(plot_id)
         db.update_plot(plot_id, status="done", dashboard_id=target["id"], note=note,
                        suggest_id=None, suggest_region=None)
         db.log("approve", plot_id, f"{by} -> dashboard #{target['id']}")
@@ -145,8 +180,13 @@ async def approve(plot_id: int, by: str = "manual", force_id: str | None = None,
     except dashboard.NotConfigured as e:
         raise HTTPException(409, str(e))
     except Exception as e:
-        db.update_plot(plot_id, status="failed", note=str(e))
-        db.log("approve_failed", plot_id, f"{by}: {e}")
+        if by == "auto" and _transient(e):  # madinty didn't answer: nothing to review, try again later
+            db.update_plot(plot_id, note=f"الداشبورد مكانش بيرد ({_err(e)[:120]})، هتتجرب تاني تلقائي")
+            db.log("approve_error", plot_id, f"{by}: {_err(e)}")
+            notify("error", "الداشبورد مش بيرد", _err(e)[:200], level="error", important=True, throttle="dashboard")
+            return _get_plot(plot_id)
+        db.update_plot(plot_id, status="failed", note=_err(e))
+        db.log("approve_failed", plot_id, f"{by}: {_err(e)}")
         notify("review", f"مقدرتش أحدّث الداشبورد: {_label(plot)}", str(e)[:200], level="error", plot_id=plot_id,
                important=by != "manual")
     return _get_plot(plot_id)
@@ -168,6 +208,8 @@ async def verify(plot_id: int) -> dict | None:
         return rows[0]
     if (target and confident and target["status"] == "reserved"
             and _get_plot(plot_id)["status"] == "pending"):  # the user may have acted meanwhile
+        if _merge_if_linked(plot_id, target["id"]):
+            return _get_plot(plot_id)
         db.update_plot(plot_id, status="done", dashboard_id=target["id"],
                        note="كانت محجوزة في الداشبورد (اتشافت تلقائي)")
         db.log("auto_verified", plot_id, f"dashboard #{target['id']}")
@@ -194,7 +236,10 @@ def enqueue(plot_id: int, kind: str = "verify") -> asyncio.Future:
 def enqueue_pending() -> list[asyncio.Future]:
     if not dashboard.is_configured():
         return []
-    return [enqueue(r["id"]) for r in db.q("SELECT id FROM plots WHERE status='pending' ORDER BY msg_id")]
+    # an auto reservation that hit a network error is tried again (as 'new': approve only while auto mode is on)
+    return [enqueue(r["id"], "new" if r["last"] == "approve_error" else "verify") for r in db.q(
+        "SELECT p.id, (SELECT action FROM log WHERE plot_id=p.id ORDER BY id DESC LIMIT 1) AS last"
+        " FROM plots p WHERE p.status='pending' ORDER BY p.msg_id")]
 
 
 async def worker():
@@ -315,6 +360,32 @@ async def compare_loop():
         await asyncio.sleep(COMPARE_EVERY)
 
 
+_official_running = False
+
+
+async def _official_check():
+    global _official_running
+    if _official_running:
+        raise HTTPException(409, "الفحص شغال دلوقتي")
+    _official_running = True
+    try:
+        return await official.run_check(eltaiseer)
+    finally:
+        _official_running = False
+
+
+async def official_loop():
+    await asyncio.sleep(300)
+    while True:
+        if dashboard.is_configured() and not _official_running:
+            try:
+                await _official_check()
+            except Exception as e:
+                notify("error", "مقدرتش أقارن مع الموقع الرسمي", _err(e)[:200],
+                       level="error", important=True, throttle="official")
+        await asyncio.sleep(official.OFFICIAL_EVERY)
+
+
 async def refresh_failed() -> int:
     """READ-ONLY on the dashboard: re-match every row in review, so its note and suggestion follow matching fixes
     (a saved note can say "not found" for a plot that matches now). Never reserves; a confident match that is
@@ -329,6 +400,9 @@ async def refresh_failed() -> int:
         if _get_plot(r["id"])["status"] != "failed":  # the user acted meanwhile
             continue
         if target and target["status"] == "reserved":
+            if _merge_if_linked(r["id"], target["id"]):
+                changed += 1
+                continue
             db.update_plot(r["id"], status="done", dashboard_id=target["id"],
                            note="كانت محجوزة في الداشبورد (اتشافت تلقائي)", suggest_id=None, suggest_region=None)
             db.log("auto_verified", r["id"], f"dashboard #{target['id']}")
@@ -377,21 +451,35 @@ async def on_old_plot(plot_id: int):
 
 
 listener = Listener(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
+eltaiseer = EltaiseerSource(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
+rabie = RabieSource(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
+sources = Sources([TelegramSource(listener), eltaiseer, rabie])
 
 
 @asynccontextmanager
 async def lifespan(app):
-    tasks = [asyncio.create_task(worker()), asyncio.create_task(recheck_loop()), asyncio.create_task(compare_loop())]
+    tasks = [asyncio.create_task(worker()), asyncio.create_task(recheck_loop()),
+             asyncio.create_task(compare_loop()), asyncio.create_task(sources.watch()),
+             asyncio.create_task(official_loop())]
     if db.get_setting("listener_enabled") == "1":
+        result = await sources.start_all()
+        labels = {s['name']: s['label'] for s in sources.states()}
+        for name, error in result['errors'].items():
+            logging.error("source %s didn't start: %s", name, error)
+            notify("error", f"مقدرتش أبدأ {labels[name]}", error[:200], level="error", important=True)
+    try:
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         try:
-            await listener.start()
-        except Exception as e:
-            logging.error("listener didn't start: %s", e)
-            notify("error", "مقدرتش أبدأ سماع القناة", str(e)[:200], level="error", important=True)
-    yield
-    for t in tasks:
-        t.cancel()
-    await listener.shutdown()
+            await eltaiseer.stop()
+        finally:
+            try:
+                await rabie.stop()
+            finally:
+                await listener.shutdown()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -408,6 +496,11 @@ def compare_page():
     return FileResponse(STATIC / "compare.html")
 
 
+@app.get("/sources")
+def sources_page():
+    return FileResponse(STATIC / "sources.html")
+
+
 @app.get("/api/state")
 def state():
     today = datetime.now(db.TZ).date().isoformat()
@@ -416,10 +509,13 @@ def state():
     return {
         "listener": {"running": listener.running, "error": listener.error,
                      "last_message_at": listener.last_message_at},
+        "sources": sources.states(),
+        "sources_running": sources.running,
         "auto_mode": db.get_setting("auto_mode") == "1",
         "queue": len(_queued),
         "verify_batch": _batch,
         "compare": _last_compare if _last_compare.get("day") == today else None,
+        "official": official.summary(),
         "dashboard_configured": dashboard.is_configured(),
         "dashboard_url": os.environ.get("DASHBOARD_BASE_URL", "").rstrip("/")
                          + f"/{os.environ.get('DASHBOARD_LOCALE', 'ar')}/dashboard/land_plots",
@@ -450,7 +546,7 @@ def plots(status: str | None = None, day: str | None = None, search: str | None 
     if search:
         sql += " AND (plot=? OR city LIKE ? OR sector LIKE ? OR block LIKE ?)"
         args += [search] + [f"%{search}%"] * 3
-    return db.q(sql + " ORDER BY msg_id DESC LIMIT 5000", args)  # the panel sorts them itself
+    return db.q(sql + " ORDER BY posted_at DESC, msg_id DESC LIMIT 5000", args)  # the panel sorts them itself
 
 
 @app.get("/api/dashboard/zones")
@@ -594,6 +690,57 @@ async def compare(day: str | None = None):
         raise HTTPException(502, f"مش قادر أوصل للداشبورد: {e}")
 
 
+@app.get("/api/official")
+def official_result():
+    return official.last_result()
+
+
+@app.post("/api/official/check")
+async def official_check():
+    if not dashboard.is_configured():
+        raise HTTPException(409, "لازم الربط مع الداشبورد يكون جاهز الأول")
+    try:
+        return await _official_check()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, _err(e))
+
+
+@app.post("/api/official/fix")
+async def official_fix(dashboard_id: str, action: str, confirm: int = 0):
+    if action not in ("reserve", "release") or (action == "release" and confirm != 1):
+        raise HTTPException(400, "لازم تأكد رجوع القطعة متاحة" if action == "release" else "اختيار مش صحيح")
+    try:
+        return await official.fix(eltaiseer, dashboard_id, action)
+    except LookupError as e:
+        raise HTTPException(409, str(e))
+    except Exception as e:
+        raise HTTPException(502, _err(e))
+
+
+@app.post("/api/official/fix-all")
+async def official_fix_all():
+    pairs = (official.last_result() or {}).get("reserve", [])
+    fixed, skipped, errors = 0, 0, {}
+    for pair in pairs:
+        try:
+            await official.fix(eltaiseer, pair['dashboard_id'], 'reserve')
+            fixed += 1
+        except LookupError:
+            skipped += 1
+        except Exception as e:  # madinty or the feed unreachable: report it, keep going with the rest
+            errors[pair['dashboard_id']] = _err(e)[:200]
+        await asyncio.sleep(JOB_DELAY)
+    return {"fixed": fixed, "skipped": skipped, "errors": errors}
+
+
+@app.post("/api/official/alias")
+def official_alias(city: str, sector: str, region: str):
+    db.set_region_alias(city, sector, region)
+    return {"ok": True}
+
+
 @app.post("/api/plots/{plot_id}/mark-done")
 def mark_done(plot_id: int):
     """Updated by hand in the dashboard — just tick it off here."""
@@ -618,10 +765,11 @@ def reset(plot_id: int):
 
 @app.post("/api/listener/start")
 async def start():
-    try:
-        return {"caught_up": await listener.start()}
-    except Exception as e:
-        raise HTTPException(400, str(e))
+    result = await sources.start_all()
+    enabled = [s for s in sources.states() if s['enabled']]
+    if enabled and len(result['errors']) == len(enabled):
+        raise HTTPException(400, '، '.join(result['errors'].values()))
+    return result
 
 
 @app.post("/api/listener/refetch-today")
@@ -635,7 +783,37 @@ async def refetch_today():
 
 @app.post("/api/listener/stop")
 async def stop():
-    await listener.stop()
+    await sources.stop_all()
+    return {"ok": True}
+
+
+@app.get("/api/sources")
+def source_states():
+    return {"running": sources.running, "items": sources.states()}
+
+
+@app.post("/api/sources/eltaiseer/backfill")
+@app.post("/api/sources/rabie/backfill")
+async def source_backfill(request: Request, day: str):
+    try:
+        if datetime.strptime(day, '%Y-%m-%d').strftime('%Y-%m-%d') != day:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(404) from None
+    source = rabie if request.url.path == '/api/sources/rabie/backfill' else eltaiseer
+    return await source.backfill_day(day)
+
+
+@app.post("/api/sources/{name}/{action}")
+async def source_enabled(name: str, action: str):
+    if action not in ('on', 'off'):
+        raise HTTPException(404)
+    try:
+        await sources.set_enabled(name, action == 'on')
+    except KeyError:
+        raise HTTPException(404) from None
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from None
     return {"ok": True}
 
 

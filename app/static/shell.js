@@ -90,8 +90,10 @@ const Shell = (() => {
   // to add a page: one entry here, one FileResponse route in app/main.py
   const LINKS = [
     { href: "/", icon: "📋", label: "الحجوزات" },
+    { href: "/sources", icon: "🛰", label: "المصادر", badge: s => (s.sources || []).filter(x => x.state === "bad").length, hint: "مصادر فيها مشكلة" },
     { href: "/compare", icon: "📊", label: "مقارنة مع مدينتي",
-      badge: s => s.compare?.wrong, hint: "حجوزات النهارده في مدينتي من غير رسالة تليجرام" },
+      badge: s => (s.compare?.wrong || 0) + (s.official?.reserve || 0) + (s.official?.release || 0),
+      hint: "حجوزات النهارده في مدينتي من غير رسالة تليجرام، واختلافات مع الموقع الرسمي" },
     { href: "/unparsed", icon: "📨", label: "رسايل مااتقرتش",
       badge: s => (s.unparsed?.length || 0) + (s.missing?.length || 0),
       hint: "رسايل النهارده اللي شكلها حجز ومااتقرتش، وعدادات ناقصة" },
@@ -106,49 +108,78 @@ const Shell = (() => {
   document.body.insertAdjacentHTML("afterbegin", `
   <header class="shell">
     <a class="brand" href="/"><span class="logo">🏗</span><span><b>بيت الوطن</b><small>مزامنة الحجوزات مع مدينتي</small></span></a>
-    <nav>${LINKS.map(l => `<a href="${l.href === here ? l.href + location.search : l.href + Restore.last(l.href)}" class="${l.href === here ? "active" : ""}">${l.icon} <span>${l.label}</span>
+    <nav>${LINKS.map(l => `<a href="${l.href === here ? l.href + location.search : l.href + Restore.last(l.href)}" class="${l.href === here ? "active" : ""}" title="${l.label}">${l.icon} <span>${l.label}</span>
       <b class="badge" data-badge="${l.href}" title="${esc(l.hint || "")}" hidden></b></a>`).join("")}</nav>
     <div class="state">
-      <span class="st" id="stListener"><i></i><span>…</span></span>
-      <span class="st" id="stDash"><i></i><span>…</span></span>
-      <span class="st" id="stQueue" title="بيشوف القطع المنتظرة لو كانت اتحجزت في الداشبورد خلاص" hidden>🔄 <span></span></span>
-      <label class="st switch" id="stAuto" title="تحديث الداشبورد تلقائي للقطع المطابقة 100%">
-        <input type="checkbox" id="autoMode"><span>تحديث تلقائي</span></label>
+      <div class="status-menu" id="statusMenu">
+        <button type="button" id="statusBtn" class="status-btn" aria-haspopup="true" aria-expanded="false">
+          <i></i><span id="statusText">…</span>
+          <em class="tag" id="statusQueue" title="بيشوف القطع المنتظرة لو كانت اتحجزت في الداشبورد خلاص" hidden></em>
+          <em class="tag auto" id="statusAuto" title="تحديث الداشبورد تلقائي شغال" hidden>⚡ تلقائي</em>
+          <span class="caret">▾</span>
+        </button>
+        <div class="dropdown" id="statusDrop" hidden>
+          <div class="dd-head">المصادر <a href="/sources">التفاصيل ←</a></div>
+          <div id="ddSources"></div>
+          <div class="dd-head">مدينتي</div>
+          <div id="ddDash"></div>
+          <label class="dd-switch" id="stAuto" title="تحديث الداشبورد تلقائي للقطع المطابقة 100%">
+            <span><b>تحديث تلقائي</b><small>يحجز في مدينتي القطع المطابقة 100% من غير ما تدوس</small></span>
+            <input type="checkbox" id="autoMode"><span class="knob"></span></label>
+        </div>
+      </div>
       <button id="listenerBtn">…</button>
     </div>
   </header>`);
 
-  const chip = (id, cls, text, title = "") => {
-    const el = $(id);
-    el.className = "st " + cls;
-    el.lastElementChild.textContent = text;
-    el.title = title;
-  };
+  const ICONS = { telegram: "✈️", eltaiseer: "🌐", rabie: "👷" };
+  const row = (cls, icon, label, detail) =>
+    `<div class="dd-row ${esc(cls)}"><i></i><span class="ic">${icon}</span><b>${esc(label)}</b><small>${esc(detail || "")}</small></div>`;
+  const ago = iso => iso ? `آخر حجز ${t12(iso)}` : "";
 
   function paint(s) {
-    const L = s.listener;
-    if (L.error) chip("stListener", "bad", "القناة: فيه مشكلة", L.error);
-    else if (L.running) chip("stListener", "ok live", "بيسمع القناة",
-      L.last_message_at ? "آخر رسالة " + t12(L.last_message_at) : "");
-    else chip("stListener", "warn", "القناة واقفة", "مش بيقرا رسايل جديدة لحد ما تدوس تشغيل");
-    if (s.dashboard_configured) chip("stDash", "ok", "مدينتي جاهزة", s.dashboard_url);
-    else chip("stDash", "warn", "مدينتي مش متظبطة", "اكتب بيانات الدخول في .env");
-    $("stQueue").hidden = !s.queue;
-    $("stQueue").lastElementChild.textContent = `بيراجع… (${s.queue})`;
+    const sources = s.sources || [];
+    $("ddSources").innerHTML = sources.map(src => row(src.state, ICONS[src.name] || "🛰", src.label,
+      src.error || src.detail || (src.state === "off" ? "مقفول" : ago(src.last_event_at)))).join("");
+    $("ddDash").innerHTML = s.dashboard_configured
+      ? row("ok", "🏢", "مدينتي جاهزة", s.queue ? `بيراجع ${s.queue} قطعة…` : "")
+      : row("warn", "🏢", "مدينتي مش متظبطة", "اكتب بيانات الدخول في .env");
+
+    // the button sums everything up: worst state first
+    const on = sources.filter(x => x.state !== "off"), bad = on.filter(x => x.state === "bad");
+    const warn = on.filter(x => x.state === "warn");
+    let cls = "ok", text = "كله شغال";
+    if (!s.sources_running) { cls = "idle"; text = "واقف"; }
+    else if (bad.length) { cls = "bad"; text = bad.length === on.length ? "كل المصادر واقعة" : `${bad.map(x => x.label).join(" و ")} فيه مشكلة`; }
+    else if (warn.length) { cls = "warn"; text = `${warn.map(x => x.label).join(" و ")} متأخر`; }
+    if (!s.dashboard_configured && cls === "ok") { cls = "warn"; text = "مدينتي مش متظبطة"; }
+    else if (cls === "ok") text = `كله شغال · ${on.length} مصادر`;
+    $("statusBtn").className = "status-btn " + cls + (cls === "ok" ? " live" : "");
+    $("statusText").textContent = text;
+    $("statusQueue").hidden = !s.queue;
+    $("statusQueue").textContent = `🔄 ${s.queue}`;
+    $("statusAuto").hidden = !s.auto_mode;
+
     $("autoMode").checked = s.auto_mode;
     $("autoMode").disabled = !s.dashboard_configured;
-    $("stAuto").className = "st switch" + (s.auto_mode ? " on" : "") + (s.dashboard_configured ? "" : " disabled");
+    $("stAuto").className = "dd-switch" + (s.auto_mode ? " on" : "") + (s.dashboard_configured ? "" : " disabled");
     const b = $("listenerBtn");
-    if (!b._busy) { b.textContent = L.running ? "⏸ إيقاف" : "▶ تشغيل"; b.className = L.running ? "stop" : "primary"; }
+    if (!b._busy) { b.textContent = s.sources_running ? "⏸ إيقاف" : "▶ تشغيل"; b.className = s.sources_running ? "stop" : "primary"; }
     for (const l of LINKS) {
       const el = document.querySelector(`[data-badge="${l.href}"]`), n = l.badge?.(s) || 0;
       el.hidden = !n; el.textContent = n;
     }
   }
 
+  // the status dropdown: opens on click, closes on outside click or Esc
+  const setOpen = open => { $("statusDrop").hidden = !open; $("statusBtn").setAttribute("aria-expanded", open); };
+  $("statusBtn").onclick = e => { e.stopPropagation(); setOpen($("statusDrop").hidden); };
+  document.addEventListener("click", e => { if (!$("statusMenu").contains(e.target)) setOpen(false); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") setOpen(false); });
+
   async function refresh() {
     try { state = await api("/api/state"); }
-    catch (e) { chip("stListener", "bad", "السيرفر مش شغال", e.message); throw e; }
+    catch (e) { $("statusBtn").className = "status-btn bad"; $("statusText").textContent = "السيرفر مش شغال"; throw e; }
     paint(state);
     for (const fn of subs) await fn(state);
     return state;
@@ -158,8 +189,24 @@ const Shell = (() => {
     const b = $("listenerBtn");
     b.disabled = b._busy = true;
     try {
-      if (state.listener.running) { await api("/api/listener/stop", "POST"); toast("⏸ اتوقف"); }
-      else { b.textContent = "بيشغّل…"; const r = await api("/api/listener/start", "POST"); toast(`▶ اشتغل – جاب ${r.caught_up} رسالة فاتت`); }
+      if (!state) await refresh();
+      if (state.sources_running) { await api("/api/listener/stop", "POST"); toast("⏸ اتوقف"); }
+      else {
+        b.textContent = "بيشغّل…";
+        const r = await api("/api/listener/start", "POST");
+        const messages = [`▶ اشتغل – جاب ${r.caught_up} حجز فاتوا`];
+        for (const [name, error] of Object.entries(r.errors || {})) {
+          const label = state.sources?.find(source => source.name === name)?.label || name;
+          messages.push(`⚠️ ${label}: ${error}`);
+        }
+        // Let each result remain visible before showing the next source's error.
+        const showNext = () => {
+          const message = messages.shift();
+          toast(message);
+          if (messages.length) setTimeout(showNext, Math.max(2500, message.length * 60) + 200);
+        };
+        showNext();
+      }
     } catch (err) { toast("⚠️ " + err.message); }
     b.disabled = b._busy = false;
     await refresh().catch(() => {});

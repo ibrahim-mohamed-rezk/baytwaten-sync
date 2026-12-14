@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request, Form
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 app = FastAPI()
 PLOTS = {
+  "9700": dict(plot="964", phase="1", city="السادات", region="المحور المركزى", nb="", area=500, status="reserved"),
   "9414": dict(zone="1", plot="163", phase="المرحلة الحادية عشر", city="القاهره الجديده", region="الامتداد الجنوبى بالقرب من ديستركت 5", nb="", area=594.20, status="available"),
   "8905": dict(zone="2", plot="271", phase="المرحلة الأولى", city="العبور الجديدة", region="الحى 24 -منطقة TJ", nb="", area=500, status="available"),
   "7001": dict(zone="3", plot="38", phase="1", city="العبور الجديدة", region="الحى الرابع والعشرون منطقة TF", nb="", area=629, status="available"),
@@ -18,6 +19,7 @@ PLOTS = {
   "8906": dict(zone="5", plot="500", phase="1", city="العبور الجديدة", region="الحى الخامس", nb="", area=400, status="reserved"),
   "8907": dict(zone="5", plot="500", phase="1", city="العبور الجديدة", region="الحى الخامس", nb="", area=400, status="reserved"),
   "8909": dict(zone="2", plot="777", phase="1", city="العبور الجديدة", region="الحى 24 -منطقة TJ", nb="", area=583.3, status="available"),
+  "9500": dict(plot="880", phase="1", city="الشيخ زايد", region="الحى الأول", nb="", area=400, status="available"),
   "8908": dict(zone="2", plot="612", phase="1", city="العبور الجديدة", region="الحى 24 -منطقة TJ", nb="", area=500, status="reserved"),
 }
 SESS = "s3cret"; CSRF = "tok123"
