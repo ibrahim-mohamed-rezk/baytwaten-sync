@@ -159,10 +159,12 @@ UI text is Egyptian Arabic, RTL.
     - `ok`: linked to a Telegram row posted that day.
     - `other_day`: linked to a row from another day. E.g. yesterday evening's messages recovered and reserved this morning.
     - `likely`: not linked, but a row ticked by hand has the same city and number.
+    - `fixed`: not linked, but we reserved it that day with a fix button to match the official status (log `official_fix` /
+      `source_fix`, `_fixes_on(day)`). madinty stamps the fix date, not the real reservation date. Not counted as wrong.
     - `wrong`: no Telegram message at all.
   - Every Telegram row of that day lands in one bucket too: `ok`, `likely`, `tg_other_day` (done, but madinty reserved it
     on another day: fixed later, or 12-2 AM, see below) or `not_reserved` (still pending or in review). The page shows
-    both sums: telegram = ok + likely + tg_other_day + not_reserved, dashboard = ok + other_day + likely + wrong.
+    both sums: telegram = ok + likely + tg_other_day + not_reserved, dashboard = ok + other_day + likely + fixed + wrong.
   - **madinty's تاريخ الحجز is UTC**, and so is its reserved_from/reserved_to day filter, so Cairo's 12-2 AM reservations
     count on the day before. `_dash_local()` converts it; the page and notifications show Cairo time (`reserved_local`).
   - Page `/compare` (`app/static/compare.html`, "📊 مقارنة مع مدينتي") calls `GET /api/compare?day=` on load and on demand,

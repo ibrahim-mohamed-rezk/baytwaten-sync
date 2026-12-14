@@ -263,7 +263,7 @@ async def test_compare_day():
     use_dashboard(httpx.ASGITransport(app=fake.app))
     D, city, region = "2030-01-15", "العبور الجديدة", "الحى 24 -منطقة TJ"
     for i, plot, at in [("9001", "101", D), ("9002", "102", D), ("9003", "103", D), ("9004", "104", D),
-                        ("9005", "105", "2030-01-14")]:
+                        ("9005", "105", "2030-01-14"), ("9006", "107", D), ("9007", "108", D)]:
         fake.PLOTS[i] = dict(plot=plot, phase="1", city=city, region=region, nb="", area=500, status="reserved",
                              at=f"{at} 10:00 AM")
 
@@ -278,10 +278,18 @@ async def test_compare_day():
     manual = tg("103", D, status="done", note="اتحدّثت يدوي")                # ticked by hand, no link
     waiting = tg("106", D)                                                  # still pending
     later = tg("105", D, status="done", dashboard_id="9005")  # the dashboard reserved it another (UTC) day
+    # reserved by our own fix buttons that day, to match the official status: not "wrong"
+    db.x("INSERT INTO log(at, action, detail) VALUES (?,?,?)",
+         (f"{D}T13:00:00", "official_fix", "reserve -> dashboard #9006, official #1"))
+    db.x("INSERT INTO log(at, action, detail) VALUES (?,?,?)",
+         (f"{D}T13:01:00", "source_fix", "eltaiseer says reserved since 2030-01-02 10:00:00: madinty #9007 108 (x) reserved"))
+    db.x("INSERT INTO log(at, action, detail) VALUES (?,?,?)",  # another day's fix doesn't count
+         ("2030-01-10T13:00:00", "official_fix", "reserve -> dashboard #9004, official #2"))
     posts = len(fake.POSTS)
 
     r = await main.compare_day(D)
-    assert (r["telegram"], r["dashboard"], r["ok"]) == (4, 4, 1), r  # 102 was posted the day before
+    assert (r["telegram"], r["dashboard"], r["ok"]) == (4, 6, 1), r
+    assert [d["id"] for d in r["fixed"]] == ["9006", "9007"], r["fixed"]  # 102 was posted the day before
     assert [d["id"] for d in r["wrong"]] == ["9004"], r["wrong"]
     assert [(d["id"], d["our"]["id"]) for d in r["likely"]] == [("9003", manual)]
     assert [(d["id"], d["our"]["id"]) for d in r["other_day"]] == [("9002", other)]
@@ -289,7 +297,7 @@ async def test_compare_day():
     assert [(d["id"], d["our"]["id"], d["reserved_local"]) for d in r["tg_other_day"]] ==         [("9005", later, "2030-01-14T12:00:00")], r["tg_other_day"]
     # every number accounted for on both sides
     assert r["telegram"] == r["ok"] + len(r["likely"]) + len(r["tg_other_day"]) + len(r["not_reserved"])
-    assert r["dashboard"] == r["ok"] + len(r["other_day"]) + len(r["likely"]) + len(r["wrong"])
+    assert r["dashboard"] == r["ok"] + len(r["other_day"]) + len(r["likely"]) + len(r["fixed"]) + len(r["wrong"])
     # madinty's تاريخ الحجز is UTC: 10:00 AM there is noon in Cairo
     assert (r["wrong"][0]["reserved_at"], r["wrong"][0]["reserved_local"]) == (f"{D} 10:00 AM", f"{D}T12:00:00")
     assert len(fake.POSTS) == posts, "comparing is read-only"

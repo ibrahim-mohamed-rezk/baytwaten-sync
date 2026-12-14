@@ -170,6 +170,7 @@ function render(r) {
   const parts = [r.other_day.length && `${r.other_day.length} في مدينتي رسالتها من يوم تاني`,
                  r.tg_other_day.length && `${r.tg_other_day.length} في التليجرام اتحجزت في مدينتي يوم تاني`,
                  r.not_reserved.length && `${r.not_reserved.length} لسه مش محجوزة`,
+                 r.fixed.length && `${r.fixed.length} اتصلحت من الموقع الرسمي`,
                  wrong && `${wrong} من غير رسالة`, r.likely.length && `${r.likely.length} محتاجة نظرة`].filter(Boolean);
   // every number accounted for, on both sides
   const sum = (total, label, items) => `<div><b>${label} ${total}</b> = ${items.filter(([n]) => n).map(([n, l]) => `${n} ${l}`).join(" + ") || "0"}</div>`;
@@ -187,13 +188,14 @@ function render(r) {
       ${metric(wrong ? "red" : "green", wrong, "من غير رسالة تليجرام")}
       ${metric("gray", r.other_day.length, "في مدينتي ورسالتها من يوم تاني")}
       ${metric("gray", r.tg_other_day.length, "في التليجرام واتحجزت في مدينتي يوم تاني")}
+      ${r.fixed.length ? metric("gray", r.fixed.length, "اتصلحت في مدينتي من الموقع الرسمي") : ""}
       ${metric(r.not_reserved.length ? "amber" : "gray", r.not_reserved.length, "في التليجرام ولسه مش محجوزة")}
     </div>
     <div class="sums">
       ${sum(r.telegram, "التليجرام", [[r.ok, "مطابقة"], [r.likely.length, "محتاجة نظرة"],
           [r.tg_other_day.length, "اتحجزت في مدينتي يوم تاني"], [r.not_reserved.length, "لسه مش محجوزة"]])}
       ${sum(r.dashboard, "مدينتي", [[r.ok, "مطابقة"], [r.other_day.length, "رسالتها من يوم تاني"],
-          [r.likely.length, "محتاجة نظرة"], [wrong, "من غير رسالة"]])}
+          [r.likely.length, "محتاجة نظرة"], [r.fixed.length, "اتصلحت من الموقع الرسمي"], [wrong, "من غير رسالة"]])}
     </div>
     ${verdict}
     ${r.telegram < r.dashboard ? `<div class="card verdict"><span class="big">📥</span><div>
@@ -205,6 +207,9 @@ function render(r) {
         "حد حجزها بإيده في مدينتي أو بالغلط. افتحها في مدينتي واتأكد.", r.wrong, dashTable(r.wrong, day, false), true)}
     ${group("amber", "🔎 غالباً تبع قطعة اتعلّمت \"تم يدوي\"",
         "نفس المدينة ونفس الرقم بس من غير ربط محفوظ. بص عليها.", r.likely, dashTable(r.likely, day, true), true)}
+    ${group("blue", "🏛 حجزناها في اليوم ده عشان تطابق الموقع الرسمي",
+        "الموقع الرسمي كان شايفها محجوزة من يوم تاني ومدينتي لأ، فاتحجزت في مدينتي من زرار التصليح. مدينتي بتكتب تاريخ التصليح مش تاريخ الحجز الحقيقي. دي سليمة.",
+        r.fixed, dashTable(r.fixed, day, false), false)}
     ${group("blue", "📅 اتحجزت في اليوم ده بس رسالتها من يوم تاني",
         "زي رسايل آخر الليل اللي اتحجزت تاني يوم الصبح، أو اتحجزت بين 12 و2 بالليل (مدينتي بتحسبها على اليوم اللي قبله لأنها بتوقيت جرينتش). دي سليمة.", r.other_day, dashTable(r.other_day, day, true), false)}
     ${group("blue", "🕛 رسالتها في اليوم ده بس اتحجزت في مدينتي في يوم تاني",

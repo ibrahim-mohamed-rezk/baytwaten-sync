@@ -274,18 +274,21 @@ async def compare_day(day: str) -> dict:
       ok         linked to a Telegram row posted that day
       other_day  linked to a Telegram row from another day (e.g. yesterday evening's, reserved this morning)
       likely     not linked, but a Telegram row handled by hand (no saved link) has the same city and number
+      fixed      not linked, but we reserved it ourselves that day to match the official status
+                 (log official_fix / source_fix): its message, if any, is from an earlier day
       wrong      no Telegram message at all: reserved in the dashboard by someone else, or by mistake
     and every Telegram row of that day not counted above lands in one too:
       tg_other_day  done, but the dashboard reserved it on another day (fixed later, or reserved before the message)
       not_reserved  still pending or in review
-    so telegram = ok + likely + tg_other_day + not_reserved, and dashboard = ok + other_day + likely + wrong.
+    so telegram = ok + likely + tg_other_day + not_reserved, and dashboard = ok + other_day + likely + fixed + wrong.
     """
     dash = [{**d, "reserved_local": _dash_local(d["reserved_at"])} for d in await dashboard.reserved_on(day)]
     ours = db.q("SELECT * FROM plots WHERE posted_at LIKE ? AND status NOT IN ('duplicate','rejected')", (day + "%",))
     linked = {r["dashboard_id"]: r for r in db.q("SELECT * FROM plots WHERE dashboard_id IS NOT NULL")}
     unlinked = db.q("SELECT * FROM plots WHERE dashboard_id IS NULL AND status NOT IN ('duplicate','rejected')")
     out = {"day": day, "telegram": len(ours), "dashboard": len(dash), "ok": 0,
-           "wrong": [], "likely": [], "other_day": [], "checked_at": db.now()}
+           "wrong": [], "likely": [], "other_day": [], "fixed": [], "checked_at": db.now()}
+    fixes = _fixes_on(day)
     for d in dash:
         r = linked.get(d["id"])
         if r and r["posted_at"].startswith(day):
@@ -295,6 +298,8 @@ async def compare_day(day: str) -> dict:
         elif cand := next((p for p in unlinked if normalize(p["city"]) == normalize(d["city"])
                            and dashboard.same_plot_number(d["plot"], p["plot"], p["block"])), None):
             out["likely"].append({**d, "our": cand})
+        elif d["id"] in fixes:
+            out["fixed"].append({**d, "fix": fixes[d["id"]]})
         else:
             out["wrong"].append(d)
     out["not_reserved"] = [r for r in ours if r["status"] in ("pending", "failed")]
@@ -315,6 +320,16 @@ async def compare_day(day: str) -> dict:
     if day == datetime.now(db.TZ).date().isoformat():  # the header badge shows today's result
         _last_compare.update(day=day, wrong=len(out["wrong"]), checked_at=out["checked_at"])
     return out
+
+
+_FIX_ID = re.compile(r"(?:dashboard|madinty) #(\d+)")
+
+
+def _fixes_on(day: str) -> dict[str, str]:
+    """madinty ids we reserved on `day` to match the official status -> the log line that says why."""
+    rows = db.q("SELECT action, detail FROM log WHERE at LIKE ? AND action IN ('official_fix','source_fix') "
+                "AND (detail LIKE 'reserve%' OR detail LIKE '%reserved') ORDER BY at", (day + "%",))
+    return {m.group(1): r["detail"] for r in rows if (m := _FIX_ID.search(r["detail"] or ""))}
 
 
 def _dash_local(s: str | None) -> str | None:
