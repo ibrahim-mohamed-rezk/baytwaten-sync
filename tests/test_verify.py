@@ -313,6 +313,46 @@ async def test_compare_day():
     assert main.state()["compare"] is None
 
 
+async def test_new_reservations_jump_the_backlog():
+    """A backlog of read-only checks on old rows never delays today's new reservation."""
+    def old_row(plot):
+        r = dict(day_count=None, city="السادات", sector="x", block="", plot=plot, area=500, features=None,
+                 down_payment=None, project_reserved=None, project_total=None)
+        return db.insert_plot(next(_msg_ids), "2026-01-01T10:00:00", r, plot_key(r), "test")
+    order = []
+    real_verify, real_approve = main.verify, main.approve
+    async def fake_verify(pid): order.append(("verify", pid))
+    async def fake_approve(pid, **kw): order.append(("approve", pid))
+    main.verify, main.approve = fake_verify, fake_approve
+    auto = db.get_setting("auto_mode")
+    db.set_setting("auto_mode", "1")
+    try:
+        backlog = [old_row(f"9{i}") for i in range(5)]
+        today = add_plot("السادات", "x", "77", 500)
+        for i in backlog:
+            main.enqueue(i, "verify")
+        main.enqueue(today, "verify")      # today's check before the old ones
+        new = add_plot("السادات", "x", "78", 500)
+        main.enqueue(new, "new")           # a new reservation first of all
+        main.enqueue(backlog[3], "new")    # an upgrade: runs once, as 'new'
+        await drain()
+        assert order[:3] == [("approve", new), ("approve", backlog[3]), ("verify", today)], order
+        assert sorted(order[3:]) == sorted(("verify", i) for i in backlog if i != backlog[3]), order
+        assert len(order) == 7, "every plot runs once"
+        # after a restart: a row queued in auto mode whose job never ran comes back as 'new'; the rest only as checks
+        lost = add_plot("السادات", "x", "79", 500)
+        await main.on_new_plot(lost)
+        main._queued.clear(); main._kinds.clear()   # the restart
+        while not main._jobs.empty(): main._jobs.get_nowait(); main._jobs.task_done()
+        main.enqueue_pending()
+        assert main._kinds[lost] == "new", main._kinds
+        assert main._kinds[today] == "verify" and main._kinds[backlog[0]] == "verify", main._kinds
+        await drain()
+    finally:
+        main.verify, main.approve = real_verify, real_approve
+        db.set_setting("auto_mode", auto or "0")
+
+
 async def test_cross_source_rows_merge_on_link():
     """Different blocks can identify one dashboard plot; only disjoint sources merge."""
     use_dashboard(httpx.ASGITransport(app=fake.app))

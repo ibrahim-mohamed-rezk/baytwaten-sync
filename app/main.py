@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -220,31 +221,56 @@ async def verify(plot_id: int) -> dict | None:
 
 # ---------- background jobs: one at a time, so catch-up never waits on the dashboard ----------
 
-_jobs: asyncio.Queue = asyncio.Queue()
+# Served by priority, so a backlog of read-only checks (e.g. a backfilled month) never delays today's reservations:
+# 0 = a new reservation, 1 = a check of a row posted today, 2 = a check of an older row.
+_jobs: asyncio.PriorityQueue = asyncio.PriorityQueue()
 _queued: dict[int, asyncio.Future] = {}  # plot id -> resolved when its job finishes
+_kinds: dict[int, str] = {}  # plot id -> the job it will run ('new' wins over 'verify')
+_seq = itertools.count()  # FIFO within one priority
 _batch: dict | None = None  # progress of the last "verify pending" run, for the panel's progress bar
 
 
 def enqueue(plot_id: int, kind: str = "verify") -> asyncio.Future:
     """kind: 'new' (approve in auto mode, else verify) or 'verify'. A plot is queued only once."""
+    if plot_id in _queued and (kind != "new" or _kinds.get(plot_id) == "new"):
+        return _queued[plot_id]
     if plot_id not in _queued:
         _queued[plot_id] = asyncio.get_running_loop().create_future()
-        _jobs.put_nowait((plot_id, kind))
+    _kinds[plot_id] = kind  # a 'verify' already waiting is upgraded: the earlier entry is skipped when it comes up
+    _jobs.put_nowait((_priority(plot_id, kind), next(_seq), plot_id))
     return _queued[plot_id]
+
+
+def _priority(plot_id: int, kind: str) -> int:
+    if kind == "new":
+        return 0
+    row = db.q("SELECT posted_at FROM plots WHERE id=?", (plot_id,))
+    return 1 if row and (row[0]["posted_at"] or "") >= _today() else 2
+
+
+def _today() -> str:
+    return datetime.now(db.TZ).date().isoformat()  # Cairo
 
 
 def enqueue_pending() -> list[asyncio.Future]:
     if not dashboard.is_configured():
         return []
-    # an auto reservation that hit a network error is tried again (as 'new': approve only while auto mode is on)
-    return [enqueue(r["id"], "new" if r["last"] == "approve_error" else "verify") for r in db.q(
-        "SELECT p.id, (SELECT action FROM log WHERE plot_id=p.id ORDER BY id DESC LIMIT 1) AS last"
-        " FROM plots p WHERE p.status='pending' ORDER BY p.msg_id")]
+    # as 'new' (approve only while auto mode is on): an auto reservation that hit a network error, and one whose
+    # auto job never ran (queued in auto mode, then a restart dropped the queue). Everything else is only checked.
+    return [enqueue(r["id"], "new" if r["last"] == "approve_error" or (r["queued"] and not r["tried"]) else "verify")
+            for r in db.q("SELECT p.id, (SELECT action FROM log WHERE plot_id=p.id ORDER BY id DESC LIMIT 1) AS last,"
+                          " EXISTS(SELECT 1 FROM log WHERE plot_id=p.id AND action='auto_queued') AS queued,"
+                          " EXISTS(SELECT 1 FROM log WHERE plot_id=p.id AND action LIKE 'approve%') AS tried"
+                          " FROM plots p WHERE p.status='pending' ORDER BY p.msg_id")]
 
 
 async def worker():
     while True:
-        plot_id, kind = await _jobs.get()
+        _, _, plot_id = await _jobs.get()
+        if plot_id not in _queued or plot_id not in _kinds:  # an entry replaced by an upgrade, already done
+            _jobs.task_done()
+            continue
+        kind = _kinds.pop(plot_id)
         try:
             if kind == "new" and db.get_setting("auto_mode") == "1" and dashboard.is_configured():
                 if db.q("SELECT 1 FROM plots WHERE id=? AND status='pending'", (plot_id,)):
@@ -457,6 +483,8 @@ async def recheck_loop():
 
 async def on_new_plot(plot_id: int):
     """Queue it: auto mode approves, otherwise a read-only check ticks off plots already reserved."""
+    if db.get_setting("auto_mode") == "1" and dashboard.is_configured():
+        db.log("auto_queued", plot_id)  # so a restart before its turn still auto-reserves it (enqueue_pending)
     enqueue(plot_id, "new")
 
 

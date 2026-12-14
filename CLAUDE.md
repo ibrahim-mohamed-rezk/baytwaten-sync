@@ -144,7 +144,11 @@ UI text is Egyptian Arabic, RTL.
     A pending plot whose confident single match is already `reserved` in the dashboard becomes `done`
     (note "كانت محجوزة في الداشبورد (اتشافت تلقائي)", log `auto_verified`). Anything else, errors included,
     leaves the row untouched; errors are logged as `verify_error`. Skipped when the dashboard isn't configured.
-  - Background worker: one `asyncio.Queue` started in the lifespan. `on_new_plot` only enqueues, so `catch_up()`
+  - Background worker: one `asyncio.PriorityQueue` started in the lifespan: 0 = a new reservation, 1 = a check of a row
+    posted today, 2 = a check of an older row, so a backfill's ~2,700 checks never delay today's reservations
+    (2026-12-14: حدائق العاشر 17 waited 40 min behind them). A 'verify' already waiting is upgraded by a later 'new'.
+    In auto mode `on_new_plot` logs `auto_queued`; `enqueue_pending` re-queues as 'new' a pending row with
+    `auto_queued` and no `approve*` log (its job was lost to a restart), never other rows. `on_new_plot` only enqueues, so `catch_up()`
     and `/api/listener/start` never wait on the dashboard. A new plot runs `approve()` in auto mode, `verify()`
     otherwise. Jobs run one at a time, `JOB_DELAY` (0.3s) apart. Searches are cached per plot number for
     `SEARCH_TTL` (60s) in queued jobs; manual approve always searches fresh. A plot is queued once at a time.
