@@ -113,9 +113,17 @@ const Shell = (() => {
     <nav>${LINKS.filter(l => !l.bell).map(l => `<a href="${hrefOf(l)}" class="${l.href === here ? "active" : ""}" title="${l.label}">${l.icon} <span>${l.label}</span>
       <b class="badge" data-badge="${l.href}" title="${esc(l.hint || "")}" hidden></b></a>`).join("")}</nav>
     <div class="state">
-      <a class="bell ${bell.href === here ? "active" : ""}" href="${hrefOf(bell)}" title="${bell.label}">${bell.icon}
-        <b class="badge" data-badge="${bell.href}" title="${esc(bell.hint)}" hidden></b></a>
-      <div class="status-menu" id="statusMenu">
+      <div class="menu" id="bellMenu">
+        <button type="button" class="bell ${bell.href === here ? "active" : ""}" id="bellBtn" title="${bell.label}"
+                aria-haspopup="true" aria-expanded="false">${bell.icon}
+          <b class="badge" data-badge="${bell.href}" title="${esc(bell.hint)}" hidden></b></button>
+        <div class="dropdown notif-drop" id="bellDrop" hidden>
+          <div class="dd-head">الإشعارات المهمة <button type="button" class="linkish" id="bellAllRead">✓ علّم الكل مقروء</button></div>
+          <div id="bellList"><div class="dd-empty">…</div></div>
+          <a class="dd-foot" id="bellPage" href="${hrefOf(bell)}">افتح صفحة الإشعارات ←</a>
+        </div>
+      </div>
+      <div class="menu status-menu" id="statusMenu">
         <button type="button" id="statusBtn" class="status-btn" aria-haspopup="true" aria-expanded="false">
           <i></i><span id="statusText">…</span>
           <em class="tag" id="statusQueue" title="بيشوف القطع المنتظرة لو كانت اتحجزت في الداشبورد خلاص" hidden></em>
@@ -176,11 +184,53 @@ const Shell = (() => {
     }
   }
 
-  // the status dropdown: opens on click, closes on outside click or Esc
-  const setOpen = open => { $("statusDrop").hidden = !open; $("statusBtn").setAttribute("aria-expanded", open); };
-  $("statusBtn").onclick = e => { e.stopPropagation(); setOpen($("statusDrop").hidden); };
-  document.addEventListener("click", e => { if (!$("statusMenu").contains(e.target)) setOpen(false); });
-  document.addEventListener("keydown", e => { if (e.key === "Escape") setOpen(false); });
+  // header dropdowns (status, 🔔): one open at a time, closed by an outside click or Esc
+  const menus = { status: ["statusMenu", "statusBtn", "statusDrop"], bell: ["bellMenu", "bellBtn", "bellDrop"] };
+  const setOpen = (name, open) => {
+    const [, btn, drop] = menus[name];
+    $(drop).hidden = !open; $(btn).setAttribute("aria-expanded", open);
+    if (open && name === "bell") loadBell();
+  };
+  for (const name in menus) $(menus[name][1]).onclick = e => {
+    e.stopPropagation();
+    const open = $(menus[name][2]).hidden;
+    for (const other in menus) if (other !== name) setOpen(other, false);
+    setOpen(name, open);
+  };
+  document.addEventListener("click", e => {
+    for (const name in menus) if (!$(menus[name][0]).contains(e.target)) setOpen(name, false);
+  });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") for (const name in menus) setOpen(name, false); });
+
+  // 🔔: the latest important notifications, each one can be marked read here
+  const LEVEL_ICON = { info: "ℹ️", success: "✅", warning: "⚠️", error: "⛔" };
+  const day = iso => iso?.slice(0, 10) === new Date().toLocaleDateString("en-CA") ? "" : iso?.slice(5, 10).replace("-", "/") + " ";
+  async function loadBell() {
+    let items;
+    try { items = (await api("/api/notifications?filter=important&limit=8")).items; }
+    catch (e) { $("bellList").innerHTML = `<div class="dd-empty">⚠️ ${esc(e.message)}</div>`; return; }
+    $("bellAllRead").hidden = !items.some(n => !n.read);
+    $("bellList").innerHTML = items.length ? items.map(n => `
+      <div class="notif ${n.read ? "" : "unread"}" data-id="${n.id}">
+        <span class="ic">${LEVEL_ICON[n.level] || "ℹ️"}</span>
+        <div class="txt"><b>${esc(n.title)}</b>${n.body ? `<small>${esc(n.body)}</small>` : ""}
+          <span class="when">${esc(day(n.at))}${t12(n.at)}</span></div>
+        ${n.read ? "" : `<button type="button" class="mark" title="علّم إنها اتقرت">✓</button>`}
+      </div>`).join("") : `<div class="dd-empty">مفيش إشعارات مهمة</div>`;
+  }
+  $("bellList").onclick = async e => {
+    const b = e.target.closest(".mark");
+    if (!b) return;
+    e.stopPropagation();
+    try { await api(`/api/notifications/${b.closest(".notif").dataset.id}/read`, "POST"); } catch (err) { toast("⚠️ " + err.message, false); }
+    await loadBell(); refresh().catch(() => {});
+  };
+  $("bellAllRead").onclick = async e => {
+    e.stopPropagation();
+    const ids = [...document.querySelectorAll("#bellList .notif")].map(n => +n.dataset.id);
+    try { if (ids.length) await api(`/api/notifications/read?up_to=${Math.max(...ids)}`, "POST"); } catch (err) { toast("⚠️ " + err.message, false); }
+    await loadBell(); refresh().catch(() => {});
+  };
 
   async function refresh() {
     try { state = await api("/api/state"); }

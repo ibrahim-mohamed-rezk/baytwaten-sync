@@ -942,6 +942,13 @@ def notifications_read(up_to: int):
     return {"ok": True}
 
 
+@app.post("/api/notifications/{nid}/read")
+def notification_read(nid: int):
+    """One notification marked read (the header's 🔔 dropdown)."""
+    db.x("UPDATE notifications SET read=1 WHERE id=?", (nid,))
+    return {"ok": True}
+
+
 class PanelMessage(BaseModel):
     text: str
     level: str = "info"

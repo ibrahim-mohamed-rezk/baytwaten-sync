@@ -325,6 +325,17 @@ def test_dashboard_page():
     assert (r["id"], r["plot"], r["area"], r["status"]) == ("9414", "163", 594.2, "reserved")
 
 
+
+def test_area_formats():
+    """Areas over 1000 come with a thousands separator: "1,050" used to read as 1."""
+    from app.parser import _number
+    for text, want in [("1,050 م²", 1050), ("1،050 م²", 1050), ("١٬٠٥٠ م²", 1050), ("1 050 م²", 1050),
+                       ("12,345.6 م²", 12345.6), ("594.20 م²", 594.2), ("594,20 م²", 594.2), ("١٢٣٤٫٥ م²", 1234.5),
+                       ("594 م²", 594), ("1050", 1050)]:
+        assert _number(text) == want, (text, _number(text))
+    msg = next(m for m in messages() if "المساحة: 629" in m)
+    assert parse_reservation(msg.replace("المساحة: 629", "المساحة: 1,629"))["area"] == 1629
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

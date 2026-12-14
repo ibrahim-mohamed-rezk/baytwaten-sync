@@ -23,6 +23,8 @@ UI text is Egyptian Arabic, RTL.
 
 ## Layout
 - `app/parser.py`: parses a message into city/sector/block/plot/area/features/down_payment/day_count/project counts.
+  `_number()` reads thousands separators ("1,050", "1،050", "١٬٠٥٠", "1 050" = 1050; a comma before 1-2 digits is a decimal).
+  Before 2026-12-14 areas over 1000 read as 1; the 78 stored rows were fixed (log `area_fixed`).
   `normalize()` folds Arabic variants (ة/ه, ى/ي, أ/ا, digits, punctuation). It applies NFC and drops combining marks
   first: madinty writes "حدائق" as ي + combining hamza (U+064A U+0654), Telegram as one ئ, and they never matched. `plot_key` = city|sector|block|plot.
   Hourly "🔥 الأكثر حجزًا" summaries are ignored.
@@ -184,13 +186,14 @@ UI text is Egyptian Arabic, RTL.
       channel edits to rows already handled, and errors (dashboard down, channel unreadable). Errors are throttled to one per 10 min.
     - Page only: new plots, auto-verified, manual reservations, recoveries, listener start/stop, settings, panel toasts.
   - Setting `win_notify` (default on) is toggled on the page.
-  - `/api/notifications` (filter all/important/unread), `/read?up_to=`, `/panel` (the panel's toasts), `/windows/{on}`, `/test`.
+  - `/api/notifications` (filter all/important/unread), `/read?up_to=`, `/{id}/read` (one, from the header's 🔔 dropdown), `/panel` (the panel's toasts), `/windows/{on}`, `/test`.
 - `app/static/notifications.html`: the notifications page at `/notifications`. Grouped by day, with filters, auto-refresh,
   and "افتح القطعة" links (`/?q=<plot>`). What's shown while the page is visible counts as read. The header's 🔔 link
   shows unread important ones.
 - `app/static/shell.js` + `shell.css` (served under `/static`): shared by every page.
   - The header is one row: brand, nav links (`LINKS`, each with an optional badge; icons only below 1150 px), the 🔔 icon
-    (the `bell: true` entry, notifications, with its unread badge) and a small status button ("شغال" / "متأخر" / "مشكلة" /
+    (the `bell: true` entry, with its unread badge: it opens a dropdown of the 8 latest important notifications, each with a ✓
+    to mark it read, "علّم الكل مقروء" and a link to the full page) and a small status button ("شغال" / "متأخر" / "مشكلة" /
     "واقف", plus 🔄N queue and ⚡ auto tags; details in its tooltip). It opens a dropdown with every source, madinty,
     the auto-mode switch and the ▶/⏸ button for every source. It polls `/api/state` every 5s; pages subscribe with `Shell.onState(fn)`.
   - Helpers `$`, `esc`, `t12` (12-hour clock with ص/م, used for every time shown), `api`, `toast`, `STATUS`.

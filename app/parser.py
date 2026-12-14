@@ -42,11 +42,19 @@ def _field(label: str, text: str) -> str | None:
     return _search(r"•\s*" + label + r"\s*:\s*(.+)", text)
 
 
+# 1,050 / 1،050 / 1٬050 / 1 050 / 1'050: thousands groups of exactly three digits. A dot (or ٫) is always the
+# decimal point; a comma is one only before one or two digits (594,2 / 594,20).
+_NUMBER = re.compile(r"\d{1,3}(?:[,،٬'’ \u00a0\u202f]\d{3})+(?:[.٫]\d+)?(?!\d)|\d+(?:[.٫,،]\d{1,2}(?!\d)|[.٫]\d+)?")
+
+
 def _number(s: str | None) -> float | None:
     if not s:
         return None
-    m = re.search(r"\d+(?:\.\d+)?", s.translate(_AR_NORMALIZE))
-    return float(m.group()) if m else None
+    m = _NUMBER.search(s.translate(_AR_NORMALIZE))
+    t = m.group()
+    if re.search(r"[,،]\d{1,2}$", t):  # decimal comma
+        t = re.sub(r"[,،]", ".", t)
+    return float(re.sub(r"[^\d.٫]", "", t).replace("٫", ".")) if m else None
 
 
 def parse_reservation(text: str) -> dict | None:
