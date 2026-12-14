@@ -4,6 +4,8 @@
 A standalone local tool. It reads plot-reservation messages ("🏗 تم حجز قطعة") from an external Telegram
 **channel** (بيت الوطن | موقع م. ربيع). It shows them in its own panel at http://localhost:8800, and on approval
 it marks the same plot as reserved in **our** Laravel dashboard (madinty).
+Since 2026-12-14 reservations also come from a second source, eltaiseer's public official-status feed, so the work goes on
+when the channel is down (it was, about 2026-12-10/11). Every source feeds the same table and flow (see `app/sources/`).
 
 The user speaks Egyptian Arabic, so reply in Egyptian Arabic. Code, comments and commits stay in English.
 UI text is Egyptian Arabic, RTL.
@@ -75,7 +77,55 @@ UI text is Egyptian Arabic, RTL.
     in the counter but no message was ever posted, so hiding them is right.
   - "✈️ افتح في التليجرام" links are `tg://privatepost?channel=<id>&post=<msg_id>`. They open the Telegram desktop app,
     members only. The id is saved as setting `tg_channel_id` when the listener connects.
-- `app/db.py`: SQLite (`data.sqlite3`, overridable with `SYNC_DB_PATH`, which tests use). Tables: `plots`, `settings`, `region_aliases`, `log`.
+- `app/sources/`: every source of reservations. Spec `docs/superpowers/specs/2026-12-14-multi-source-design.md`,
+  plan `docs/superpowers/plans/2026-12-14-multi-source.md`.
+  - Every source saves through `db.insert_event(source, ref, posted_at, r, raw, msg_id=None)`: `r` is the
+    `parse_reservation()` dict. It returns `(plot_id, "new"|"confirmed"|"seen")`:
+    - `seen`: this `(source, ref)` was saved before (table `source_refs`).
+    - `confirmed`: another source already has a row with the same `ident` = normalized `city|block|plot`, posted within
+      `DEDUPE_DAYS` (30), not duplicate/rejected. The row gains the source in `plots.sources` (log `confirmed_by`).
+      Areas 1 m² or more apart: log `source_conflict`; a pending row goes to review with "المصادر مختلفة في المساحة".
+    - `new`: a row like before. `plots.source` = who reported it first. Non-Telegram rows get a negative `msg_id`.
+    - `insert_plot()` is a wrapper with its old contract, so the listener is unchanged.
+    - Telegram's block differs from eltaiseer's square in 0.4% (السادات الحى المتميز). Those make two rows, which
+      `main._merge_if_linked()` joins once both link to the same madinty plot (the later one becomes duplicate, log `merged`).
+  - `eltaiseer.py`, `EltaiseerSource` (label التيسير). Read only, no login: GET `https://eltaiseer.com/baitelwatan/api/plots?public=1`
+    (all ~15,558 phase-11 plots, ~3 MB) and `/api/delta?since=<server_time>&since_event=<id>` (rows changed since then).
+    - Its copy of the official status is `official_plots` / `official_zones`. A poll every `ELTAISEER_EVERY` (60 s)
+      diffs delta rows against it; a full fetch every 30 min, when the copy is empty, or after 6 h away.
+    - `available -> reserved` is a reservation (`posted_at` = `status_since`, Cairo time, ref `pid:status_since`).
+      `reserved -> available` is only an important notification (kind `released`) and log `official_release`.
+    - First run: a baseline, only today's reservations become rows. An event before today goes to `on_old_plot` (verify only).
+    - A broken payload (not JSON, missing keys, fewer than 90% of the stored rows, more than 10 and 10% odd rows)
+      changes nothing and sets the error. 116 live rows have no `pid` (mostly السادات): they're keyed `z<zone>:<number>`.
+      A delta naming an unknown zone triggers a full fetch.
+    - `to_plot()` builds the Telegram-shaped dict: square = block, 🏘 = Telegram's most used sector for that city+block
+      (`telegram_sectors()`), else the middle of the zone sector ("المرحلة الحادية عشر - <🏘> - <city>").
+    - Measured 2026-12-14: `status_since` is Cairo time (8,206 Telegram posts within ±15 min); square = Telegram's
+      المربع in 10,018 of 10,060 rows. madinty's تاريخ الحجز for 565A/565B equalled `status_since` to the minute,
+      which questions the "madinty is UTC" note under Comparison; not resolved.
+    - `backfill_day(day)` re-reads one day's reservations (verify only). 12-10..12-12 all matched existing rows.
+  - `__init__.py`: `TelegramSource(listener)` and `Sources([...])`. ▶/⏸ (`/api/listener/start|stop`) start/stop every
+    enabled source; `listener_enabled` belongs to the registry now. Setting `source_off:<name>` turns one off.
+    `states()` gives ok / warn (stopped or late) / bad (error, or `last_ok_at` older than `STALE_AFTER`: Telegram 600 s,
+    eltaiseer 300 s) / off. `watch()` notifies once when a source, or every source, goes bad while running.
+  - API: `GET /api/sources`, `POST /api/sources/{name}/{on|off}`, `POST /api/sources/eltaiseer/backfill?day=`;
+    `/api/state.sources` + `sources_running`. Page `/sources` (`app/static/sources.html`, "🛰 المصادر").
+  - Later (not built yet): م. ربيع's site (baytwaten4all.online, needs the user's login, RABIE_USER/RABIE_PASSWORD in `.env`)
+    and a third site the user will send. Each plugs into `Sources` and `insert_event()` the same way.
+- `app/official.py`: madinty vs the official status, read-only until a button is pressed.
+  - `run_check()` (hourly, 5 min after startup, and `POST /api/official/check`): `dashboard.all_plots()` reads madinty zone
+    by zone (~34,000 plots, ~7 min, each zone retried 3 times), indexes it by city + base number, and matches every
+    official plot with the same `match()` and region aliases as Telegram rows. Result in setting `official_check`.
+    Lists `reserve` (reserved officially, available in madinty) and `release` (the reverse). 2026-12-14: 15,014 of 15,558
+    matched, 6 reserve, 16 release.
+  - madinty sub-plots (`36-1-1`, السادات الحى المتميز) are never listed: the feed shows the number as one row with one status.
+  - `fix()` re-reads both sides (`current_snapshot(max_age=120)`, `dashboard.get_plot`) and refuses when they no longer
+    disagree. `dashboard.set_status()` = the same update-status POST as `reserve()`. A release needs `confirm=1`;
+    `/api/official/fix-all` only reserves. `alias_suggestions()` proposes region aliases (none yet live).
+  - Compare page section "🏛 مدينتي مقابل الموقع الرسمي"; the `/compare` badge adds both counts.
+- `app/db.py`: SQLite (`data.sqlite3`, overridable with `SYNC_DB_PATH`, which tests use). Tables: `plots`, `settings`, `region_aliases`, `log`,
+  `source_refs`, `official_plots`, `official_zones`.
   - Plot statuses: pending | done | rejected | failed | duplicate.
   - `missing_day_counts()` uses the channel's sequential "إجمالي اليوم" counter to detect missed messages.
   - Small ALTER-based migrations live in the module body.
@@ -168,6 +218,8 @@ UI text is Egyptian Arabic, RTL.
     with a temp DB. Run with `python -m tests.test_verify`.
   - `test_listener.py`: resync, refetch, unparsed logging, msg_id dedupe and the gap trigger, against a fake
     Telethon client with a temp DB. Run with `python -m tests.test_listener`.
+  - `test_sources.py`: insert_event dedupe, the eltaiseer source against a fake feed (`httpx.MockTransport`), the registry.
+  - `test_official.py`: the official check, fixes and alias suggestions against `fake_dashboard`.
   - `fake_dashboard.py`: mock of the Laravel dashboard. `POSTS` records every update-status call.
   - `seed_fake_messages.py`: pushes the samples through the listener with no Telegram account.
 
@@ -275,6 +327,8 @@ python -m venv .venv && .venv\Scripts\pip install -r requirements.txt
 .venv\Scripts\python -m tests.test_verify
 .venv\Scripts\python -m tests.test_listener
 .venv\Scripts\python -m tests.test_notify
+.venv\Scripts\python -m tests.test_sources
+.venv\Scripts\python -m tests.test_official
 .venv\Scripts\python -m uvicorn tests.fake_dashboard:app --port 9900          # mock dashboard
 .venv\Scripts\python -m tests.seed_fake_messages                             # fake channel messages
 .venv\Scripts\python run.py                                                  # panel on :8800
