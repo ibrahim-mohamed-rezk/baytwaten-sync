@@ -203,6 +203,23 @@ async def test_fix_all_only_reserves_and_learns_alias():
             assert r.status_code == 200 and db.get_region_alias('city', 'sector') == 'region'
 
 
+async def test_subplots_are_never_listed():
+    """السادات الحى المتميز: official '36' is one row for madinty 36-1-1 and 36-1-2; its status fits neither."""
+    class Sub(Stub):
+        def __init__(self):
+            self.ages = []
+            self.zones = {'1': dict(city='السادات', sector='المرحلة الحادية عشر - الحى المتميز - السادات')}
+            self.rows = [dict(pid='z1:36', zone_id='1', plot_number='36', square='المجاورة 1- منطقة c', area=660.2,
+                              corner=0, garden=0, down=0, status='available', status_since='2026-11-09 18:37:20')]
+    madinty = [dict(id='17331', plot='36-1-1', city='السادات', region='الحى المتميز', neighborhood='المجاورة 1',
+                    area=629.0, status='reserved'),
+               dict(id='17332', plot='36-1-2', city='السادات', region='الحى المتميز', neighborhood='المجاورة 1',
+                    area=660.2, status='reserved')]
+    with patch.object(dashboard, 'all_plots', AsyncMock(return_value=madinty)):
+        res = await official.run_check(Sub())
+    assert res['release'] == [] and res['reserve'] == [] and res['unmatched'] == 1
+
+
 async def run():
     dashboard._client = httpx.AsyncClient(transport=httpx.ASGITransport(app=fake.app),
                                          base_url='http://fake', follow_redirects=True)

@@ -65,7 +65,10 @@ async def run_check(source: EltaiseerSource) -> dict:
             plot = to_plot(row, zones[str(row['zone_id'])], sectors)
             candidates = index.get(_index_key(plot['city'], plot['plot']), [])
             pool, confident = dashboard.match(plot, candidates, db.get_region_alias(plot['city'], plot['sector']))
-            if not confident or len(pool) != 1:
+            # السادات الحى المتميز: madinty splits a number into sub-plots (36-1-1, 36-1-2) that the official
+            # feed shows as one row with one status, so that status can't be pinned on either of them
+            subplot = len(pool) == 1 and pool[0]['plot'].count('-') >= 2
+            if not confident or len(pool) != 1 or subplot:
                 result['unmatched'] += 1
                 if len(result['unmatched_examples']) < 200:
                     result['unmatched_examples'].append({k: plot[k] for k in ('city', 'sector', 'block', 'plot', 'area')})
