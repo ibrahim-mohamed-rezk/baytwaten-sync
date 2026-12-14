@@ -49,7 +49,7 @@ function renderSources(s) {
     $("sources").innerHTML = sources.map(source => `
       <section class="card source-card" data-source="${esc(source.name)}">
         <div class="source-head">
-          <h2>${source.name === "telegram" ? "✈️" : source.name === "eltaiseer" ? "🌐" : "🛰"} ${esc(source.label)}</h2>
+          <h2>${{telegram:"✈️", eltaiseer:"🌐", rabie:"🛰"}[source.name] || "🛰"} ${esc(source.label)}</h2>
           <span data-status></span><span class="grow"></span>
           <label class="source-switch"><input type="checkbox" data-toggle aria-label="${esc(source.label)}"><span data-switch-label></span></label>
         </div>
@@ -59,9 +59,9 @@ function renderSources(s) {
           <span>حجوزات النهارده: <b data-count>…</b></span>
         </div>
         <div class="source-detail" data-detail hidden></div>
-        ${source.name === "eltaiseer" ? `<div class="backfill">
-          <label>اليوم <input type="date" id="backfillDay" value="${esc(backfillDay)}" required></label>
-          <button class="primary" id="backfillBtn">📥 هات حجوزات اليوم ده من التيسير</button>
+        ${["eltaiseer", "rabie"].includes(source.name) ? `<div class="backfill">
+          <label>اليوم <input type="date" data-backfill-day value="${esc(backfillDay)}" required></label>
+          <button class="primary" data-backfill>📥 هات حجوزات اليوم ده من ${esc(source.label)}</button>
         </div>` : ""}
       </section>`).join("");
   }
@@ -83,7 +83,7 @@ function renderSources(s) {
 }
 
 $("sources").addEventListener("change", async e => {
-  if (e.target.id === "backfillDay") {
+  if (e.target.matches("[data-backfill-day]")) {
     if (e.target.value && e.target.validity.valid) {
       backfillDay = e.target.value;
       setParam("day", backfillDay);
@@ -100,14 +100,15 @@ $("sources").addEventListener("change", async e => {
 });
 
 $("sources").addEventListener("click", async e => {
-  if (e.target.id !== "backfillBtn") return;
-  const picker = $("backfillDay"), button = e.target;
+  if (!e.target.matches("[data-backfill]")) return;
+  const button = e.target, card = button.closest("[data-source]");
+  const picker = card.querySelector("[data-backfill-day]");
   if (!picker.reportValidity()) return;
   backfillDay = picker.value;
   setParam("day", backfillDay);
   button.disabled = true;
   try {
-    const r = await api(`/api/sources/eltaiseer/backfill?day=${encodeURIComponent(backfillDay)}`, "POST");
+    const r = await api(`/api/sources/${encodeURIComponent(card.dataset.source)}/backfill?day=${encodeURIComponent(backfillDay)}`, "POST");
     toast(`رجعت ${r.added} قطعة جديدة و${r.confirmed} كانت عندنا`);
   } catch (err) { toast("⚠️ " + err.message); }
   finally { button.disabled = false; }

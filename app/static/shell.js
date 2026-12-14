@@ -130,7 +130,7 @@ const Shell = (() => {
   function paint(s) {
     $("stSources").innerHTML = (s.sources || []).map(source => {
       const cls = source.state === "ok" ? "ok live" : source.state;
-      const icon = source.name === "telegram" ? "✈️" : source.name === "eltaiseer" ? "🌐" : "🛰";
+      const icon = {telegram:"✈️", eltaiseer:"🌐", rabie:"🛰"}[source.name] || "🛰";
       const title = source.error || source.detail || (source.last_event_at ? `آخر حجز ${t12(source.last_event_at)}` : "");
       return `<span class="st ${esc(cls)}"${title ? ` title="${esc(title)}"` : ""}><i></i><span>${icon} ${esc(source.label)}</span></span>`;
     }).join("");

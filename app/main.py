@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-from fastapi import FastAPI, HTTPException  # noqa: E402
+from fastapi import FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
@@ -23,6 +23,7 @@ from .notify import notify, show_windows_toast, unread_important, windows_enable
 from .listener import Listener  # noqa: E402
 from .sources import Sources, TelegramSource  # noqa: E402
 from .sources.eltaiseer import EltaiseerSource  # noqa: E402
+from .sources.rabie import RabieSource  # noqa: E402
 from . import official  # noqa: E402
 from .parser import _AR_NORMALIZE, normalize, why_unparsed  # noqa: E402
 
@@ -451,7 +452,8 @@ async def on_old_plot(plot_id: int):
 
 listener = Listener(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
 eltaiseer = EltaiseerSource(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
-sources = Sources([TelegramSource(listener), eltaiseer])
+rabie = RabieSource(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
+sources = Sources([TelegramSource(listener), eltaiseer, rabie])
 
 
 @asynccontextmanager
@@ -474,7 +476,10 @@ async def lifespan(app):
         try:
             await eltaiseer.stop()
         finally:
-            await listener.shutdown()
+            try:
+                await rabie.stop()
+            finally:
+                await listener.shutdown()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -788,13 +793,15 @@ def source_states():
 
 
 @app.post("/api/sources/eltaiseer/backfill")
-async def source_backfill(day: str):
+@app.post("/api/sources/rabie/backfill")
+async def source_backfill(request: Request, day: str):
     try:
         if datetime.strptime(day, '%Y-%m-%d').strftime('%Y-%m-%d') != day:
             raise ValueError
     except ValueError:
         raise HTTPException(404) from None
-    return await eltaiseer.backfill_day(day)
+    source = rabie if request.url.path == '/api/sources/rabie/backfill' else eltaiseer
+    return await source.backfill_day(day)
 
 
 @app.post("/api/sources/{name}/{action}")

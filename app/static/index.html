@@ -310,7 +310,7 @@ async function loadRows() {
     const tg = r.msg_id > 0 ? tgLink(r.msg_id) : null;
     const sourceChips = (r.sources || "").split(",").filter(Boolean).map(name => {
       const label = state?.sources?.find(source => source.name === name)?.label || name;
-      return `<span class="source-chip" title="${esc(label)}">${name === "telegram" ? "✈️" : name === "eltaiseer" ? "🌐" : "🛰"}</span>`;
+      return `<span class="source-chip" title="${esc(label)}">${{telegram:"✈️", eltaiseer:"🌐", rabie:"🛰"}[name] || "🛰"}</span>`;
     }).join("");
     if (tg) act.push(`<a class="tg-btn" href="${tg}" title="افتح رسالة القطعة دي في برنامج التليجرام">✈️ تليجرام</a>`);
     if (state?.dashboard_url) act.push(`<a class="link" target="_blank" href="${state.dashboard_url}?q=${encodeURIComponent(r.plot)}&per_page=500">افتح ↗</a>`);

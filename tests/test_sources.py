@@ -512,14 +512,207 @@ async def test_lifespan_source_start_errors_and_cleanup():
          patch.object(main, 'worker', idle), patch.object(main, 'recheck_loop', idle), \
          patch.object(main, 'compare_loop', idle), patch.object(main.logging, 'error'), \
          patch.object(main.eltaiseer, 'stop', AsyncMock()) as close_source, \
+         patch.object(main.rabie, 'stop', AsyncMock()) as close_rabie, \
          patch.object(main.listener, 'shutdown', AsyncMock()) as close_listener:
         async with main.lifespan(main.app):
             await watched.wait()
             assert registry.running and registry.items[0].running
             assert db.q("SELECT 1 FROM notifications WHERE title='مقدرتش أبدأ boot-broken' AND important=1")
         close_source.assert_awaited_once()
+        close_rabie.assert_awaited_once()
         close_listener.assert_awaited_once()
     assert db.get_setting('listener_enabled') == '1'
+
+
+class FakeRabie:
+    def __init__(self):
+        self.items = [self.item('r0', True, today), self.item('r1', True, yesterday),
+                      self.item('r2'), self.item('r3'), self.item('r4')]
+        self.passwords = self.refreshes = 0
+        self.token = None
+        self.cap = 2
+        self.skips = []
+        self.mode = 'ok'
+        self.fail_refresh = self.unauthorized = False
+
+    @staticmethod
+    def item(key, booked=False, day=None):
+        return dict(externalPlotId=key, id='uuid-' + key, cityName=' بدر', sectorName='قطاع ربيع ',
+                    square='مربع ربيع', plotNumber=key, area=500, corner=1, gardenView=1,
+                    downPayment=18750, isBooked=booked,
+                    bookingDate=f'{day}T10:00:00.6328681' if day else None, zoneName='zone')
+
+    def handler(self, request):
+        from urllib.parse import parse_qs
+        assert request.url.host == 'api.baytwaten4all.online'
+        if request.url.path == '/connect/token':
+            assert request.method == 'POST'
+            form = parse_qs(request.content.decode())
+            assert form['client_id'] == ['NucaApp_App']
+            if form['grant_type'] == ['password']:
+                self.passwords += 1
+                assert form['username'] == ['rabie-test'] and form['password'] == ['secret-rabie-password']
+                assert form['scope'] == ['offline_access NucaApp']
+            else:
+                assert form['grant_type'] == ['refresh_token'] and form['refresh_token'] == ['secret-refresh']
+                self.refreshes += 1
+                if self.fail_refresh:
+                    return httpx.Response(400, text='secret-rabie-password secret-refresh')
+            self.token = f'secret-access-{self.passwords}-{self.refreshes}'
+            return httpx.Response(200, json=dict(access_token=self.token, refresh_token='secret-refresh', expires_in=3600))
+        assert request.method == 'GET' and request.url.path == '/api/app/land-plot'
+        if self.unauthorized:
+            self.unauthorized = False
+            return httpx.Response(401)
+        if request.headers.get('authorization') != f'Bearer {self.token}':
+            return httpx.Response(302, headers={'location': '/login'}, text='<html>login</html>')
+        if self.mode == 'exception':
+            raise RuntimeError('secret-rabie-password secret-refresh ' + self.token)
+        if self.mode == 'html':
+            return httpx.Response(200, text='<html>secret-rabie-password</html>')
+        if self.mode == 'empty':
+            return httpx.Response(200, json={})
+        params = request.url.params
+        assert params['onlyStarred'] == 'false' and params['featuresMatchMode'] == 'any'
+        assert params['maxResultCount'] == '1000'
+        skip = int(params['skipCount'])
+        self.skips.append(skip)
+        return httpx.Response(200, json=dict(totalCount=len(self.items), items=self.items[skip:skip + self.cap]))
+
+
+async def test_rabie_events_paging_and_backfill():
+    from app.sources.rabie import RabieSource, to_plot
+    fake = FakeRabie()
+    new, old = [], []
+
+    async def on_new(pid):
+        new.append(pid)
+
+    async def on_old(pid):
+        old.append(pid)
+
+    with patch.dict(os.environ, RABIE_USER='rabie-test', RABIE_PASSWORD='secret-rabie-password'):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)) as client:
+            source = RabieSource(on_new, on_old, client)
+            assert await source.start() == 1
+            await source.stop()
+            assert fake.skips == [0, 2, 4] and len(new) == 1 and not old
+            assert len(db.q('SELECT * FROM rabie_plots')) == 5
+            row = one(new[0])
+            assert row['city'] == 'بدر' and row['sector'] == 'قطاع ربيع'
+            assert row['block'] == 'مربع ربيع' and row['features'] == '🔷 ناصية | 🌳 حديقة'
+            assert row['down_payment'] == '19K $' and row['posted_at'] == f'{today}T10:00:00'
+            assert row['raw'].startswith('🛰 م. ربيع')
+            assert await source.poll_once() == 0 and len(new) == 1
+            fake.items[2].update(isBooked=True, bookingDate=f'{today}T11:00:00.1234567')
+            existing, _ = db.insert_event('eltaiseer', 'rabie-confirm', f'{today}T11:00:00',
+                                          to_plot(fake.items[2]), 'official')
+            assert await source.poll_once() == 0
+            assert one(existing)['sources'] == 'eltaiseer,rabie' and len(new) == 1
+            assert len(db.q("SELECT * FROM source_refs WHERE source='rabie' AND ref=?",
+                            (f'r2:{today}T11:00:00',))) == 1
+            fake.items[3].update(isBooked=True, bookingDate=f'{today}T12:00:00')
+            assert await source.poll_once() == 1 and len(new) == 2
+            count = len(db.q('SELECT * FROM plots'))
+            fake.items[3].update(isBooked=False, bookingDate=None)
+            assert await source.poll_once() == 0 and len(db.q('SELECT * FROM plots')) == count
+            assert db.q("SELECT * FROM notifications WHERE kind='released' AND important=1 AND title LIKE 'حجز اتلغى (م. ربيع):%'")
+            assert db.q("SELECT * FROM log WHERE action='official_release' AND detail LIKE 'rabie%'")
+            fake.items[4].update(isBooked=True, bookingDate=f'{yesterday}T13:00:00')
+            assert await source.poll_once() == 1 and len(old) == 1
+            assert await source.backfill_day(yesterday) == dict(read=2, added=1, confirmed=0)
+            assert len(old) == 2
+            assert await source.backfill_day(yesterday) == dict(read=2, added=0, confirmed=0)
+
+
+async def test_rabie_auth_validation_and_secrets():
+    from app.sources.rabie import RabieSource
+    fake = FakeRabie()
+    with patch.dict(os.environ, RABIE_USER='rabie-test', RABIE_PASSWORD='secret-rabie-password'):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)) as client:
+            source = RabieSource(None, None, client)
+            await source.poll_once()
+            assert fake.passwords == 1
+            with patch('app.sources.rabie.monotonic', return_value=source._expires_at + 1):
+                await source.poll_once()
+                assert fake.refreshes == 1 and fake.passwords == 1
+            with patch('app.sources.rabie.monotonic', return_value=source._expires_at + 1):
+                fake.fail_refresh = True
+                await source.poll_once()
+                assert fake.refreshes == 2 and fake.passwords == 2
+            fake.unauthorized = True
+            await source.poll_once()
+            assert fake.passwords == 3 and source.health()['error'] is None
+            before = db.q('SELECT * FROM rabie_plots ORDER BY key')
+            refs = db.q('SELECT * FROM source_refs')
+            for mode in ('html', 'empty', 'exception'):
+                fake.mode = mode
+                assert await source.poll_once() == 0 and source.health()['error']
+                assert db.q('SELECT * FROM rabie_plots ORDER BY key') == before
+                assert db.q('SELECT * FROM source_refs') == refs
+                public = str(source.health()) + str(db.q('SELECT * FROM log')) + str(db.q('SELECT * FROM notifications'))
+                assert all(secret not in public for secret in ('secret-rabie-password', 'secret-refresh', fake.token))
+            fake.mode = 'ok'
+            saved = fake.items
+            for items in ([], saved[:1], saved + [dict(saved[0], externalPlotId=f'bad{i}', area=None) for i in range(11)]):
+                fake.items = items
+                assert await source.poll_once() == 0 and source.health()['error']
+                assert db.q('SELECT * FROM rabie_plots ORDER BY key') == before
+            fake.items = saved + [dict(saved[0], externalPlotId='odd', isBooked='false')]
+            await source.poll_once()
+            assert source.health()['error'] is None
+            assert not db.q("SELECT * FROM rabie_plots WHERE key='odd'")
+            fake.items = saved + [dict(fake.item('fallback'), externalPlotId=None)]
+            await source.poll_once()
+            assert db.q("SELECT * FROM rabie_plots WHERE key='u:uuid-fallback'")
+            await source.stop()
+    for user, password in (('', 'pw'), ('user', ''), ('', '')):
+        with patch.dict(os.environ, RABIE_USER=user, RABIE_PASSWORD=password):
+            source = RabieSource(None, None)
+            try:
+                await source.start()
+                raise AssertionError('missing credentials must fail')
+            except RuntimeError as exc:
+                assert str(exc) == 'اكتب RABIE_USER و RABIE_PASSWORD في .env'
+            assert not source.running
+
+
+async def test_rabie_api():
+    with patch.object(main.rabie, 'backfill_day', AsyncMock(return_value=dict(read=1, added=1, confirmed=0))) as backfill:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
+            for day in ('2026-02-30', '20261210'):
+                assert (await client.post('/api/sources/rabie/backfill', params={'day': day})).status_code == 404
+            backfill.assert_not_awaited()
+            response = await client.post('/api/sources/rabie/backfill?day=2026-12-10')
+            assert response.status_code == 200 and response.json()['added'] == 1
+            backfill.assert_awaited_once_with('2026-12-10')
+
+
+async def test_rabie_rejects_broken_later_page():
+    from app.sources.rabie import RabieSource
+    fake = FakeRabie()
+    fake.items[0].update(isBooked=False, bookingDate=None)
+    before = db.q('SELECT * FROM rabie_plots ORDER BY key')
+    refs = db.q('SELECT * FROM source_refs')
+    notices = db.q('SELECT * FROM notifications')
+
+    def handler(request):
+        if request.url.params.get('skipCount') == '2':
+            return httpx.Response(200, text='<html>broken second page</html>')
+        return fake.handler(request)
+
+    with patch.dict(os.environ, RABIE_USER='rabie-test', RABIE_PASSWORD='secret-rabie-password'):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            source = RabieSource(None, None, client)
+            assert await source.poll_once() == 0 and source.health()['error']
+            assert db.q('SELECT * FROM rabie_plots ORDER BY key') == before
+            assert db.q('SELECT * FROM source_refs') == refs
+            assert db.q('SELECT * FROM notifications') == notices
+            try:
+                await source.backfill_day(today)
+                raise AssertionError('broken backfill must fail')
+            except RuntimeError as exc:
+                assert 'secret' not in str(exc)
 
 
 async def run():

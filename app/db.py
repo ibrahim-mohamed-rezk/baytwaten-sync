@@ -9,7 +9,7 @@ DB_PATH = Path(os.environ.get("SYNC_DB_PATH") or Path(__file__).resolve().parent
 _lock = threading.RLock()  # insert_event also calls the locked DB helpers
 TZ = ZoneInfo(os.environ.get("TZ_NAME", "Africa/Cairo"))
 DEDUPE_DAYS = 30  # another source reporting the same plot within this many days is the same reservation
-SOURCE_LABELS = {"telegram": "التليجرام", "eltaiseer": "التيسير"}  # for notes the user reads
+SOURCE_LABELS = {"telegram": "التليجرام", "eltaiseer": "التيسير", "rabie": "م. ربيع"}  # for notes the user reads
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plots (
@@ -41,6 +41,9 @@ CREATE TABLE IF NOT EXISTS official_plots (
 );
 CREATE TABLE IF NOT EXISTS official_zones (
     zone_id INTEGER PRIMARY KEY, city TEXT, name TEXT, sector TEXT
+);
+CREATE TABLE IF NOT EXISTS rabie_plots (
+    key TEXT PRIMARY KEY, booked INTEGER, booking_date TEXT, seen_at TEXT
 );
 -- Telegram region name -> dashboard المنطقة, learned once per region
 CREATE TABLE IF NOT EXISTS region_aliases (
@@ -150,6 +153,15 @@ def official_save(rows: list[dict]) -> None:
             status_since=excluded.status_since, seen_at=excluded.seen_at''',
             [(str(r['pid']), r['zone_id'], r.get('plot_number', r.get('plot')), r['square'], r['area'],
               r['corner'], r['garden'], r['down'], r['status'], r['status_since'], now()) for r in rows])
+
+
+def rabie_save(rows: list[dict]) -> None:
+    with _lock, _conn:
+        _conn.executemany(
+            'INSERT INTO rabie_plots(key,booked,booking_date,seen_at) VALUES(?,?,?,?) '
+            'ON CONFLICT(key) DO UPDATE SET booked=excluded.booked, '
+            'booking_date=excluded.booking_date, seen_at=excluded.seen_at',
+            [(r['key'], int(r['isBooked']), r['bookingDate'], now()) for r in rows])
 
 
 def official_zones_save(zones: dict) -> None:
