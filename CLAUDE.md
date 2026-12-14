@@ -85,6 +85,9 @@ UI text is Egyptian Arabic, RTL.
 - `app/main.py`: FastAPI app and `/api/*` endpoints.
   - `find_target(plot)` is the read-only lookup: search + `match()`, returns `(target, confident, suggestion, reason)`.
   - `approve()` builds on it and reserves. Anything doubtful becomes `failed`.
+    An **auto** approve that hits a network error (DNS, connection, timeout, 5xx: `_transient()`) stays `pending`
+    instead, logged `approve_error`; `enqueue_pending()` queues such rows as `new`, so the recheck retries the auto
+    reservation while auto mode is on. Error notes use `_err()` (httpx timeouts have an empty message).
   - `verify()` builds on it and is **read-only**. It never sends update-status and never marks `failed`.
     A pending plot whose confident single match is already `reserved` in the dashboard becomes `done`
     (note "كانت محجوزة في الداشبورد (اتشافت تلقائي)", log `auto_verified`). Anything else, errors included,
@@ -209,6 +212,11 @@ UI text is Egyptian Arabic, RTL.
   - Letter suffix Telegram never names: أكتوبر الجديدة has `154A` (743.9) / `154B` (500) while Telegram sends "154" with no
     code in the block. `same_number_loose()` lets any suffix through only when Telegram names no neighborhood at all;
     such a guessed suffix is confident only with both areas known and exactly one within 1 m².
+  - Letter suffix only the block tells: أكتوبر الجديدة منطقة عمرانى 2 has `565A`/`565B` with the same area and region
+    (المجاورة A / B). The channel writes A's block as "منطقة عمرانى 2 - الحى الثانى" and B's as the bare sector
+    "منطقة عمرانى 2 جنوب طريق الواحات" (788 of 788 area-decided matches agreed, checked 2026-12-14). `dashboard.BLOCK_CODES`
+    maps (city, block) to that implied code; `block_codes()` uses it only when the block names no code itself.
+    Before it, every same-area pair landed in review, and manual picks linked 32 messages to the other letter.
   - `region_ok()` is the one region check (match, candidates window, review note, alias). It also accepts a region whose own
     " - " parts each equal 🏘 or a block run: "منطقة عمرانى 2 جنوب طريق الواحات - الحي الثاني" = 🏘 + block's "الحى الثانى".
   - The region matches if it equals 🏘 or any run of whole " - " parts of the block (first part, whole block, last two…).

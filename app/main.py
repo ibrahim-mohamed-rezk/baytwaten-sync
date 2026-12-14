@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
@@ -96,6 +97,17 @@ def _mark_unsure(plot: dict, c: dict) -> None:
                         + ". لو هي نفس القطعة اضغط \"اربط وحدّث\"")
 
 
+def _err(e: Exception) -> str:
+    """httpx timeouts carry no message: say at least which error it was."""
+    return str(e) or type(e).__name__
+
+
+def _transient(e: Exception) -> bool:
+    """madinty unreachable or failing (DNS, connection, timeout, 5xx), as opposed to a doubt about the plot."""
+    return isinstance(e, (httpx.TransportError, OSError)) or (
+        isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500)
+
+
 async def approve(plot_id: int, by: str = "manual", force_id: str | None = None,
                   cached: bool = False, q: str | None = None) -> dict:
     """Find the plot in the dashboard and mark it reserved.
@@ -145,8 +157,13 @@ async def approve(plot_id: int, by: str = "manual", force_id: str | None = None,
     except dashboard.NotConfigured as e:
         raise HTTPException(409, str(e))
     except Exception as e:
-        db.update_plot(plot_id, status="failed", note=str(e))
-        db.log("approve_failed", plot_id, f"{by}: {e}")
+        if by == "auto" and _transient(e):  # madinty didn't answer: nothing to review, try again later
+            db.update_plot(plot_id, note=f"الداشبورد مكانش بيرد ({_err(e)[:120]})، هتتجرب تاني تلقائي")
+            db.log("approve_error", plot_id, f"{by}: {_err(e)}")
+            notify("error", "الداشبورد مش بيرد", _err(e)[:200], level="error", important=True, throttle="dashboard")
+            return _get_plot(plot_id)
+        db.update_plot(plot_id, status="failed", note=_err(e))
+        db.log("approve_failed", plot_id, f"{by}: {_err(e)}")
         notify("review", f"مقدرتش أحدّث الداشبورد: {_label(plot)}", str(e)[:200], level="error", plot_id=plot_id,
                important=by != "manual")
     return _get_plot(plot_id)
@@ -194,7 +211,10 @@ def enqueue(plot_id: int, kind: str = "verify") -> asyncio.Future:
 def enqueue_pending() -> list[asyncio.Future]:
     if not dashboard.is_configured():
         return []
-    return [enqueue(r["id"]) for r in db.q("SELECT id FROM plots WHERE status='pending' ORDER BY msg_id")]
+    # an auto reservation that hit a network error is tried again (as 'new': approve only while auto mode is on)
+    return [enqueue(r["id"], "new" if r["last"] == "approve_error" else "verify") for r in db.q(
+        "SELECT p.id, (SELECT action FROM log WHERE plot_id=p.id ORDER BY id DESC LIMIT 1) AS last"
+        " FROM plots p WHERE p.status='pending' ORDER BY p.msg_id")]
 
 
 async def worker():

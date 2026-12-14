@@ -18,6 +18,7 @@ PLOTS = {
   "8906": dict(zone="5", plot="500", phase="1", city="العبور الجديدة", region="الحى الخامس", nb="", area=400, status="reserved"),
   "8907": dict(zone="5", plot="500", phase="1", city="العبور الجديدة", region="الحى الخامس", nb="", area=400, status="reserved"),
   "8909": dict(zone="2", plot="777", phase="1", city="العبور الجديدة", region="الحى 24 -منطقة TJ", nb="", area=583.3, status="available"),
+  "9500": dict(plot="880", phase="1", city="الشيخ زايد", region="الحى الأول", nb="", area=400, status="available"),
   "8908": dict(zone="2", plot="612", phase="1", city="العبور الجديدة", region="الحى 24 -منطقة TJ", nb="", area=500, status="reserved"),
 }
 SESS = "s3cret"; CSRF = "tok123"

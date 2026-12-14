@@ -311,6 +311,23 @@ def _codes(s: str | None) -> list[str]:
     return [c.replace(" ", "") for c in CODE.findall(_key(s))]
 
 
+# Blocks that stand for a neighborhood code Telegram never writes. أكتوبر الجديدة منطقة عمرانى 2: madinty has
+# 131A and 131B with the same area and region (المجاورة A / B). The channel writes A's block as
+# "منطقة عمرانى 2 - الحى الثانى" and B's as "منطقة عمرانى 2 جنوب طريق الواحات". On 2026-12-14 all 788 matches
+# the area decided agreed; only manual picks disagreed, and 10 of those linked two messages to one plot.
+_BLOCK_CODES = {
+    ("أكتوبر الجديدة", "منطقة عمرانى 2 - الحى الثانى"): "a",
+    ("أكتوبر الجديدة", "منطقة عمرانى 2 جنوب طريق الواحات"): "b",
+}
+BLOCK_CODES = {(normalize(city), _key(block)): code for (city, block), code in _BLOCK_CODES.items()}
+
+
+def block_codes(plot: dict) -> set[str]:
+    """The neighborhood codes Telegram's block names, written out or implied (BLOCK_CODES)."""
+    hint = BLOCK_CODES.get((normalize(plot.get("city")), _key(plot.get("block"))))
+    return set(_codes(plot.get("block"))) or ({hint} if hint else set())
+
+
 def _code(s: str | None) -> str | None:
     codes = _codes(s)
     return codes[-1] if codes else None
@@ -355,7 +372,7 @@ def match(plot: dict, candidates: list[dict], region_alias: str | None = None) -
     """
     block = plot.get("block") or ""
     tg_split = _split_plot(plot["plot"])
-    tg_codes = {tg_split[1]} if tg_split and tg_split[1] else set(_codes(block))
+    tg_codes = {tg_split[1]} if tg_split and tg_split[1] else block_codes(plot)
     same = [c for c in candidates
             if same_number_loose(c["plot"], plot["plot"], block)
             and normalize(c["city"]) == normalize(plot["city"])

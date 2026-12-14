@@ -90,6 +90,36 @@ async def test_unreachable_and_unconfigured():
         os.environ["DASHBOARD_BASE_URL"] = "http://fake"
 
 
+async def test_auto_network_error_retries_instead_of_review():
+    """2026-12-13: an auto reservation hit a timeout (empty message) and sat in review with a confident match.
+    A network error now leaves the row pending, and the recheck tries the auto reservation again."""
+    def timeout(request):
+        raise httpx.ReadTimeout("", request=request)
+    use_dashboard(httpx.MockTransport(timeout))
+    p = add_plot("الشيخ زايد", "الحى الأول", "880", 400)
+    await main.approve(p, by="auto")
+    r = row(p)
+    assert r["status"] == "pending" and "ReadTimeout" in r["note"], r
+    assert db.q("SELECT 1 FROM log WHERE action='approve_error' AND plot_id=?", (p,))
+
+    # manual approvals and doubts still go to review, now with a readable message
+    q = add_plot("الشيخ زايد", "الحى الأول", "881", 400)
+    await main.approve(q, by="manual")
+    assert (row(q)["status"], row(q)["note"]) == ("failed", "ReadTimeout")
+    db.update_plot(q, status="rejected")
+
+    use_dashboard(httpx.ASGITransport(app=fake.app))
+    db.set_setting("auto_mode", "1")
+    try:
+        main.enqueue_pending()
+        await drain()
+    finally:
+        db.set_setting("auto_mode", "0")
+    assert (row(p)["status"], row(p)["dashboard_id"]) == ("done", "9500"), row(p)
+    assert fake.POSTS == ["9500"]
+    fake.POSTS.clear()
+
+
 async def test_verify_pending_endpoint():
     use_dashboard(httpx.ASGITransport(app=fake.app))
     # reserved by hand in the dashboard after the message arrived
