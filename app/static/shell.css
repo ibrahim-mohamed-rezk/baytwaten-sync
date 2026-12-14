@@ -67,14 +67,18 @@ header.shell nav a.active { background:#fff; color:var(--text); font-weight:600;
 .badge { background:var(--red); color:#fff; border-radius:999px; padding:0 7px; font-size:12px; line-height:18px;
          min-width:18px; text-align:center; font-weight:600; }
 header.shell .state { margin-inline-start:auto; display:flex; gap:8px; align-items:center; }
-header.shell #listenerBtn { border:none; padding:8px 16px; font-weight:600; border-radius:999px; }
-header.shell #listenerBtn.stop { background:#ffffff1a; color:#fecaca; }
-header.shell #listenerBtn.stop:hover { background:#ef444433; }
+#listenerBtn { display:block; width:calc(100% - 12px); margin:4px 6px 6px; padding:9px; font-weight:600; border-radius:8px; }
+#listenerBtn.stop { background:#fef2f2; border-color:#fecaca; color:var(--red); }
+header.shell .bell { position:relative; display:grid; place-items:center; width:36px; height:36px; border-radius:50%;
+                     background:#ffffff12; text-decoration:none; font-size:16px; }
+header.shell .bell:hover { background:#ffffff26; }
+header.shell .bell.active { background:#fff; }
+header.shell .bell .badge { position:absolute; top:-4px; inset-inline-end:-4px; }
 
 /* status button + its dropdown */
 .status-menu { position:relative; }
 .status-btn { display:inline-flex; align-items:center; gap:8px; border:1px solid #ffffff1f; background:#ffffff12;
-              color:#e6e9f2; border-radius:999px; padding:7px 14px; font-size:13px; white-space:nowrap; }
+              color:#e6e9f2; border-radius:999px; padding:6px 11px; font-size:13px; white-space:nowrap; gap:6px; }
 .status-btn:hover { background:#ffffff1f; filter:none; }
 .status-btn i, .dd-row i { width:9px; height:9px; border-radius:50%; background:#8a93a6; flex:none; }
 .status-btn.ok i, .dd-row.ok i { background:#22c55e; box-shadow:0 0 0 3px #22c55e40; }
@@ -83,7 +87,7 @@ header.shell #listenerBtn.stop:hover { background:#ef444433; }
 .status-btn.bad { background:#ef444426; border-color:#ef444466; color:#fecaca; }
 .status-btn.bad i, .dd-row.bad i { background:#ef4444; }
 .status-btn .caret { color:#aab2c5; font-size:11px; }
-.status-btn .tag { font-style:normal; font-size:11px; padding:1px 7px; border-radius:999px; background:#ffffff1a; color:#d5dae6; }
+.status-btn .tag { font-style:normal; font-size:11px; padding:1px 5px; border-radius:999px; background:#ffffff1a; color:#d5dae6; }
 .status-btn .tag.auto { background:#16a34a40; color:#bbf7d0; }
 
 .dropdown { position:absolute; top:calc(100% + 8px); inset-inline-end:0; width:320px; background:var(--card); color:var(--text);

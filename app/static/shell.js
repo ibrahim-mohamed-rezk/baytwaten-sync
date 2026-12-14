@@ -47,7 +47,7 @@ const Restore = (() => {
   const sKey = () => "scroll:" + location.pathname + location.search, dKey = "open:" + location.pathname;
   const remember = () => {
     store("last:" + location.pathname, location.search);
-    document.querySelector("header.shell nav a.active")?.setAttribute("href", location.pathname + location.search);
+    document.querySelector("header.shell a.active")?.setAttribute("href", location.pathname + location.search);
   };
   const replace = history.replaceState.bind(history);  // every page updates its URL this way
   history.replaceState = (...args) => { replace(...args); remember(); };
@@ -97,10 +97,12 @@ const Shell = (() => {
       badge: s => (s.unparsed?.length || 0) + (s.missing?.length || 0),
       hint: "رسايل النهارده اللي شكلها حجز ومااتقرتش، وعدادات ناقصة" },
     { href: "/sources", icon: "🛰", label: "المصادر", badge: s => (s.sources || []).filter(x => x.state === "bad").length, hint: "مصادر فيها مشكلة" },
-    { href: "/notifications", icon: "🔔", label: "الإشعارات",
+    { href: "/notifications", icon: "🔔", label: "الإشعارات", bell: true,  // shown as an icon beside the status button
       badge: s => s.notifications_unread, hint: "إشعارات مهمة مش مقروءة" },
   ];
   const here = location.pathname.replace(/\/+$/, "") || "/";
+  const hrefOf = l => l.href === here ? l.href + location.search : l.href + Restore.last(l.href);
+  const bell = LINKS.find(l => l.bell);
   const subs = [];
   let state = null;
 
@@ -108,14 +110,16 @@ const Shell = (() => {
   document.body.insertAdjacentHTML("afterbegin", `
   <header class="shell">
     <a class="brand" href="/"><span class="logo">🏗</span><span><b>بيت الوطن</b><small>مزامنة الحجوزات مع مدينتي</small></span></a>
-    <nav>${LINKS.map(l => `<a href="${l.href === here ? l.href + location.search : l.href + Restore.last(l.href)}" class="${l.href === here ? "active" : ""}" title="${l.label}">${l.icon} <span>${l.label}</span>
+    <nav>${LINKS.filter(l => !l.bell).map(l => `<a href="${hrefOf(l)}" class="${l.href === here ? "active" : ""}" title="${l.label}">${l.icon} <span>${l.label}</span>
       <b class="badge" data-badge="${l.href}" title="${esc(l.hint || "")}" hidden></b></a>`).join("")}</nav>
     <div class="state">
+      <a class="bell ${bell.href === here ? "active" : ""}" href="${hrefOf(bell)}" title="${bell.label}">${bell.icon}
+        <b class="badge" data-badge="${bell.href}" title="${esc(bell.hint)}" hidden></b></a>
       <div class="status-menu" id="statusMenu">
         <button type="button" id="statusBtn" class="status-btn" aria-haspopup="true" aria-expanded="false">
           <i></i><span id="statusText">…</span>
           <em class="tag" id="statusQueue" title="بيشوف القطع المنتظرة لو كانت اتحجزت في الداشبورد خلاص" hidden></em>
-          <em class="tag auto" id="statusAuto" title="تحديث الداشبورد تلقائي شغال" hidden>⚡ تلقائي</em>
+          <em class="tag auto" id="statusAuto" title="تحديث الداشبورد تلقائي شغال" hidden>⚡</em>
           <span class="caret">▾</span>
         </button>
         <div class="dropdown" id="statusDrop" hidden>
@@ -126,9 +130,9 @@ const Shell = (() => {
           <label class="dd-switch" id="stAuto" title="تحديث الداشبورد تلقائي للقطع المطابقة 100%">
             <span><b>تحديث تلقائي</b><small>يحجز في مدينتي القطع المطابقة 100% من غير ما تدوس</small></span>
             <input type="checkbox" id="autoMode"><span class="knob"></span></label>
+          <button id="listenerBtn">…</button>
         </div>
       </div>
-      <button id="listenerBtn">…</button>
     </div>
   </header>`);
 
@@ -148,23 +152,24 @@ const Shell = (() => {
     // the button sums everything up: worst state first
     const on = sources.filter(x => x.state !== "off"), bad = on.filter(x => x.state === "bad");
     const warn = on.filter(x => x.state === "warn");
-    let cls = "ok", text = "كله شغال";
-    if (!s.sources_running) { cls = "idle"; text = "واقف"; }
-    else if (bad.length) { cls = "bad"; text = bad.length === on.length ? "كل المصادر واقعة" : `${bad.map(x => x.label).join(" و ")} فيه مشكلة`; }
-    else if (warn.length) { cls = "warn"; text = `${warn.map(x => x.label).join(" و ")} متأخر`; }
-    if (!s.dashboard_configured && cls === "ok") { cls = "warn"; text = "مدينتي مش متظبطة"; }
-    else if (cls === "ok") text = `كله شغال · ${on.length} مصادر`;
+    let cls = "ok", text = "شغال", why = `كله شغال · ${on.length} مصادر`;
+    if (!s.sources_running) { cls = "idle"; text = "واقف"; why = "المصادر واقفة، شغّلها من هنا"; }
+    else if (bad.length) { cls = "bad"; text = bad.length === on.length ? "واقع" : "مشكلة";
+                           why = bad.map(x => `${x.label}: ${x.error || "فيه مشكلة"}`).join("\n"); }
+    else if (warn.length) { cls = "warn"; text = "متأخر"; why = warn.map(x => `${x.label} متأخر`).join("\n"); }
+    if (!s.dashboard_configured && cls === "ok") { cls = "warn"; text = "مدينتي"; why = "مدينتي مش متظبطة"; }
+    $("statusBtn").title = why;
     $("statusBtn").className = "status-btn " + cls + (cls === "ok" ? " live" : "");
     $("statusText").textContent = text;
     $("statusQueue").hidden = !s.queue;
-    $("statusQueue").textContent = `🔄 ${s.queue}`;
+    $("statusQueue").textContent = `🔄${s.queue}`;
     $("statusAuto").hidden = !s.auto_mode;
 
     $("autoMode").checked = s.auto_mode;
     $("autoMode").disabled = !s.dashboard_configured;
     $("stAuto").className = "dd-switch" + (s.auto_mode ? " on" : "") + (s.dashboard_configured ? "" : " disabled");
     const b = $("listenerBtn");
-    if (!b._busy) { b.textContent = s.sources_running ? "⏸ إيقاف" : "▶ تشغيل"; b.className = s.sources_running ? "stop" : "primary"; }
+    if (!b._busy) { b.textContent = s.sources_running ? "⏸ إيقاف كل المصادر" : "▶ تشغيل كل المصادر"; b.className = s.sources_running ? "stop" : "primary"; }
     for (const l of LINKS) {
       const el = document.querySelector(`[data-badge="${l.href}"]`), n = l.badge?.(s) || 0;
       el.hidden = !n; el.textContent = n;
