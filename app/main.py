@@ -40,6 +40,23 @@ def _get_plot(plot_id: int) -> dict:
     return rows[0]
 
 
+def _merge_if_linked(plot_id: int, dashboard_id: str) -> bool:
+    """Merge into a done row for the same dashboard plot only when no sources overlap."""
+    plot = _get_plot(plot_id)
+    sources = [s for s in (plot["sources"] or "").split(",") if s]
+    for other in db.q("SELECT id, sources FROM plots WHERE dashboard_id=? AND status='done' "
+                      "AND id!=? ORDER BY id", (dashboard_id, plot_id)):
+        other_sources = {s for s in (other["sources"] or "").split(",") if s}
+        if not sources or not other_sources or not other_sources.isdisjoint(sources):
+            continue
+        for source in sources:
+            db.add_source(other["id"], source)
+        db.log("merged", plot_id, f"-> #{other['id']}")
+        db.update_plot(plot_id, status="duplicate", note=f"نفس القطعة جت من مصدر تاني (#{other['id']})")
+        return True
+    return False
+
+
 SEARCH_TTL = 60      # seconds a search result is reused within a batch
 JOB_DELAY = 0.3      # pause between background jobs so we don't hammer the dashboard
 RECHECK_EVERY = 300  # re-verify rows still pending (someone may reserve them by hand later)
@@ -146,6 +163,8 @@ async def approve(plot_id: int, by: str = "manual", force_id: str | None = None,
             await dashboard.reserve(target["id"])
             _search_cache.pop(plot["plot"], None)
             note = None
+        if _merge_if_linked(plot_id, target["id"]):
+            return _get_plot(plot_id)
         db.update_plot(plot_id, status="done", dashboard_id=target["id"], note=note,
                        suggest_id=None, suggest_region=None)
         db.log("approve", plot_id, f"{by} -> dashboard #{target['id']}")
@@ -187,6 +206,8 @@ async def verify(plot_id: int) -> dict | None:
         return rows[0]
     if (target and confident and target["status"] == "reserved"
             and _get_plot(plot_id)["status"] == "pending"):  # the user may have acted meanwhile
+        if _merge_if_linked(plot_id, target["id"]):
+            return _get_plot(plot_id)
         db.update_plot(plot_id, status="done", dashboard_id=target["id"],
                        note="كانت محجوزة في الداشبورد (اتشافت تلقائي)")
         db.log("auto_verified", plot_id, f"dashboard #{target['id']}")
@@ -351,6 +372,9 @@ async def refresh_failed() -> int:
         if _get_plot(r["id"])["status"] != "failed":  # the user acted meanwhile
             continue
         if target and target["status"] == "reserved":
+            if _merge_if_linked(r["id"], target["id"]):
+                changed += 1
+                continue
             db.update_plot(r["id"], status="done", dashboard_id=target["id"],
                            note="كانت محجوزة في الداشبورد (اتشافت تلقائي)", suggest_id=None, suggest_region=None)
             db.log("auto_verified", r["id"], f"dashboard #{target['id']}")

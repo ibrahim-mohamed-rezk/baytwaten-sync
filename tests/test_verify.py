@@ -305,6 +305,39 @@ async def test_compare_day():
     assert main.state()["compare"] is None
 
 
+async def test_cross_source_rows_merge_on_link():
+    """Different blocks can identify one dashboard plot; only disjoint sources merge."""
+    use_dashboard(httpx.ASGITransport(app=fake.app))
+    first = add_plot("السادات", "المحور المركزى", "964", 500, block="المحور المركزى")
+    same_source = add_plot("السادات", "المحور المركزى", "964", 500, block="المحور المركزى الثانى")
+    r = dict(day_count=None, city="السادات", sector="المحور المركزى", block="المحور المركزى الأول",
+             plot="964", area=500, features=None, down_payment=None, project_reserved=None, project_total=None)
+    second, outcome = db.insert_event("eltaiseer", "9700:reserved", db.now(), r, "official row")
+    assert outcome == "new" and second not in (first, same_source)
+    assert row(first)["ident"] != row(second)["ident"]
+    posts = list(fake.POSTS)
+
+    await main.verify(first)
+    await main.verify(same_source)
+    assert all((row(p)["status"], row(p)["dashboard_id"]) == ("done", "9700")
+               for p in (first, same_source)), "same-source links must stay done"
+    result = await main.verify(second)
+    assert result["status"] == "duplicate", result
+    assert result["note"] == f"نفس القطعة جت من مصدر تاني (#{first})", result
+    assert result["done_at"] is None
+    assert (row(first)["status"], row(first)["sources"]) == ("done", "telegram,eltaiseer")
+    assert row(same_source)["sources"] == "telegram"
+    assert db.q("SELECT detail FROM log WHERE action='merged' AND plot_id=?", (second,)) == [
+        {"detail": f"-> #{first}"}]
+    assert not db.q("SELECT 1 FROM log WHERE action='auto_verified' AND plot_id=?", (second,))
+    assert fake.POSTS == posts, "merging during verify must stay read-only"
+
+    # Sharing any source prevents a merge, even when the source lists differ.
+    overlap = add_plot("السادات", "المحور المركزى", "964", 500, block="المحور المركزى الثالث")
+    await main.verify(overlap)
+    assert (row(overlap)["status"], row(overlap)["dashboard_id"]) == ("done", "9700")
+
+
 async def run():
     main.JOB_DELAY = 0
     worker = asyncio.create_task(main.worker())
