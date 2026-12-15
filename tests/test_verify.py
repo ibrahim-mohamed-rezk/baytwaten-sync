@@ -414,24 +414,6 @@ async def test_bulk_actions_and_guards():
     assert fake.POSTS == posts
 
 
-async def test_archive_filters():
-    live, archived = [add_plot('archive', 'archive', str(n), 500) for n in range(2)]
-    for pid in (live, archived):
-        db.x('UPDATE plots SET posted_at=?, created_at=? WHERE id=?',
-             ('2025-08-01T10:00:00', '2025-08-01T10:01:00' if pid == live else '2025-08-31T10:00:00', pid))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://panel') as client:
-        for mode, expected in (('', {live}), ('hide', {live}), ('only', {archived}), ('all', {live, archived})):
-            params = dict(day='2025-08-01')
-            if mode:
-                params['archive'] = mode
-            rows = (await client.get('/api/plots', params=params)).json()
-            assert {r['id'] for r in rows} == expected
-            counts = (await client.get('/api/plots/counts', params=params)).json()
-            assert counts == dict(pending=len(expected), archived=1)
-        assert (await client.get('/api/plots?archive=bad')).status_code == 400
-        assert (await client.get('/api/plots/counts?archive=bad')).status_code == 400
-
-
 async def test_summary_and_stats():
     from datetime import datetime
     from unittest.mock import patch

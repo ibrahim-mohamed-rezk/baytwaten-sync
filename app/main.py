@@ -699,26 +699,17 @@ def state():
     }
 
 
-def _archive_sql(archive: str) -> str:
-    archived = "COALESCE(julianday(created_at)-julianday(posted_at)>2, 0)"
-    if archive not in ('hide', 'only', 'all'):
-        raise HTTPException(400, 'اختار hide أو only أو all للأرشيف')
-    return {'hide': f' AND NOT ({archived})', 'only': f' AND ({archived})', 'all': ''}[archive]
-
-
 @app.get("/api/plots/counts")
-def plot_counts(day: str | None = None, archive: str = 'hide'):
+def plot_counts(day: str | None = None):
     """Rows per status for one day (YYYY-MM-DD), or for every day when `day` is empty: the panel's tabs and cards."""
-    where = ' WHERE 1=1' + (' AND posted_at LIKE ?' if day else '')
-    args = (day + '%',) if day else ()
-    rows = db.q('SELECT status, COUNT(*) n FROM plots' + where + _archive_sql(archive) + ' GROUP BY status', args)
-    return {**{r['status']: r['n'] for r in rows},
-            'archived': db.q('SELECT COUNT(*) n FROM plots' + where + _archive_sql('only'), args)[0]['n']}
+    rows = db.q("SELECT status, COUNT(*) n FROM plots" + (" WHERE posted_at LIKE ?" if day else "") + " GROUP BY status",
+                (day + "%",) if day else ())
+    return {r["status"]: r["n"] for r in rows}
 
 
 @app.get("/api/plots")
-def plots(status: str | None = None, day: str | None = None, search: str | None = None, archive: str = 'hide'):
-    sql, args = "SELECT * FROM plots WHERE 1=1" + _archive_sql(archive), []
+def plots(status: str | None = None, day: str | None = None, search: str | None = None):
+    sql, args = "SELECT * FROM plots WHERE 1=1", []
     if status:
         sql += " AND status=?"; args.append(status)
     if day:

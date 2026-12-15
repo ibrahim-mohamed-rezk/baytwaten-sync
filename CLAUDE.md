@@ -24,9 +24,7 @@ UI text is Egyptian Arabic, RTL.
 ## Layout
 - `app/backup.py`: online daily SQLite backup after 2 min, checked hourly; keeps 14 files in `backups/`.
   `POST /api/backup` runs it now. The daily pass prunes read notifications older than 90 days, never the audit log.
-- `app/main.py`: `/api/plots` and `/api/plots/counts` accept `archive=hide|only|all` (default hide).
-  Archived means saved more than 2 days after posting; counts also include the day's `archived` total.
-  `POST /api/plots/bulk` handles mark-done/reject/reset/verify with status guards, at most 1000 ids; never reserves.
+- `app/main.py`: `POST /api/plots/bulk` handles mark-done/reject/reset/verify with status guards, at most 1000 ids; never reserves.
   `day_summary(day)` / `GET /api/summary?day=` and `summary_loop()` send one important summary after 23:50 Cairo.
   `GET /api/stats?day=&days=7` gives 24 hourly counts and 1..31 daily totals, excluding duplicate/rejected.
 - `EltaiseerSource.on_release` queues `official.check_rows(source, rows)` after saving cancellations.
@@ -225,8 +223,8 @@ UI text is Egyptian Arabic, RTL.
     "اتحجزت امتى" is `plots.done_at`, set by `db.update_plot()` whenever the status becomes done (cleared otherwise);
     older rows were backfilled from the last `approve`/`auto_verified` log entry. It is when we reserved or confirmed it,
     not madinty's own تاريخ الحجز.
-- UI extras (2026-12-15): the panel hides archived rows by default (toolbar "🗄 الأرشيف القديم (N)", `?archive=only`), has
-  row checkboxes with a sticky bulk bar (`/api/plots/bulk`) and a chart card from `/api/stats` (by hour + last 7 days,
+- UI extras (2026-12-15): the panel shows every row in one place (an archive filter for backfilled
+  rows was tried and removed on the user's request), has row checkboxes with a sticky bulk bar (`/api/plots/bulk`) and a chart card from `/api/stats` (by hour + last 7 days,
   inline SVG). Below 700 px the table turns into cards (`data-label` per cell). Dark mode: `<html data-theme>`, set from
   localStorage `theme` (or the system setting) by a small inline script in each page's `<head>`; the switch is in the
   status dropdown. Colors are CSS variables in shell.css with a `[data-theme=dark]` set; don't hard-code light colors.

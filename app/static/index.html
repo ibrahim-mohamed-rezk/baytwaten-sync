@@ -87,8 +87,6 @@
   .chart .hit:focus { outline:none; stroke:var(--muted); }
   .chart-tip { position:absolute; z-index:4; pointer-events:none; max-width:min(280px, 100%); padding:8px 10px;
     background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:8px; box-shadow:var(--shadow); font-size:12px; }
-  #archiveBtn.active { background:var(--blue-bg); color:var(--blue-text); border-color:var(--blue); }
-  #archiveNote { margin:0 0 12px; }
   .bulk-bar { position:sticky; top:calc(var(--shell-height, 68px) + 8px); z-index:4; display:flex; gap:8px; align-items:center; flex-wrap:wrap;
     padding:10px; margin-bottom:10px; background:var(--card); border:1px solid var(--blue); border-radius:10px; box-shadow:var(--shadow); }
   .select-col { width:42px; }
@@ -162,9 +160,7 @@
     <span style="flex:1"></span>
     <button id="verifyAll" title="بيشوف بس، مش بيغيّر حاجة في الداشبورد">🔄 راجع مع الداشبورد</button>
     <button class="ok" id="approveAll">✅ حدّث كل المنتظر</button>
-    <button id="archiveBtn" hidden aria-pressed="false"></button>
   </div>
-  <p id="archiveNote" class="muted" hidden>دي صفوف من أيام قديمة اتسجلت بعدين؛ بتتراجع بس مع الداشبورد من غير حجز تلقائي.</p>
   <label id="mobileSelect"><input type="checkbox" id="selectShownMobile"> اختار كل الظاهر</label>
   <div id="bulkBar" class="bulk-bar" hidden role="region" aria-label="إجراءات المختارين">
     <b id="selectedCount" aria-live="polite"></b>
@@ -221,7 +217,7 @@
 const TABS = [["pending","منتظر"],["failed","محتاج مراجعة"],["done","اتحدّث"],["duplicate","مكرر"],["rejected","مرفوض"],["","الكل"]];
 let tab = "pending", state = null, seen = new Set(), firstLoad = true;
 let day = null, dayCounts = {};  // day: "YYYY-MM-DD", "" = every day, null = today (follows midnight)
-let archive = param("archive") === "only" ? "only" : "hide", rowsRequest = 0;
+let rowsRequest = 0;
 const selected = new Set();
 const BULK_STATUS = { "mark-done":["pending", "failed"], reject:["pending", "failed"],
   reset:["done", "rejected", "failed", "duplicate"], verify:["pending"] };
@@ -286,13 +282,7 @@ $("bulkBar").addEventListener("click", async e => {
   } catch (err) { toast("⚠️ " + err.message); }
   finally { bulkBusy = false; renderSelection(); await refresh(); }
 });
-$("archiveBtn").onclick = () => {
-  archive = archive === "only" ? "hide" : "only";
-  setParam("archive", archive, "hide"); firstLoad = true;
-  loadRows().catch(err => toast("⚠️ " + err.message, false));
-};
-
-// Stats are independent of the archive/status filters: the endpoint covers all non-rejected, unique reservations.
+// Stats are independent of the status filters: the endpoint covers all non-rejected, unique reservations.
 let statsKey = null, statsAttempt = 0, statsRequest = 0;
 const hourLabel = h => `${h % 12 || 12} ${h < 12 ? "ص" : "م"}`;
 function drawChart(target, values, labels, tips, summary, highlight = -1) {
@@ -403,21 +393,16 @@ function renderState(s) {
   }
   $("dashBox").style.display = state.dashboard_configured ? "none" : "block";
   $("approveAll").disabled = !state.dashboard_configured || !state.counts.pending;
-  $("approveAll").hidden = archive === "only";
   if (!$("verifyAll")._busy) $("verifyAll").disabled = !state.dashboard_configured;
 }
 
 function renderStats() {
   const c = dayCounts, total = TABS.reduce((n, [k]) => n + (k ? c[k] || 0 : 0), 0), d = currentDay(), L = state?.listener || {};
   const label = !d ? "كل الحجوزات" : d === state?.today ? "حجوزات النهارده" : `حجوزات ${d}`;
-  // the total counts the archive too (the table and the other cards leave it out), so it matches madinty's own count
-  const archived = archive === "only" ? 0 : c.archived || 0;
-  const totalNote = archive === "only" ? "الأرشيف القديم بس" : archived ? `منهم ${archived} في الأرشيف` : "";
-  $("stats").innerHTML = [["blue", total + archived, label, totalNote], ["amber", c.pending || 0, "منتظر"],
+  $("stats").innerHTML = [["blue", total, label], ["amber", c.pending || 0, "منتظر"],
     ["green", c.done || 0, "اتحدّث"], [c.failed ? "red" : "gray", c.failed || 0, "محتاج مراجعة"],
     ["gray", L.last_message_at ? t12(L.last_message_at) : "—", "آخر رسالة"]]
-    .map(([cls, v, l, note]) => `<div class="card stat ${cls}"><b>${v}</b><span>${l}</span>${note
-      ? `<span class="sub">${esc(note)}</span>` : ""}</div>`).join("");
+    .map(([cls, v, l]) => `<div class="card stat ${cls}"><b>${v}</b><span>${l}</span></div>`).join("");
 }
 
 function renderDayPicker() {
@@ -501,23 +486,16 @@ const when = iso => !iso ? "" : iso.slice(0, 10) === currentDay() ? esc(t12(iso)
 async function loadRows() {
   const request = ++rowsRequest;
   const p = new URLSearchParams();
-  p.set("archive", archive);
   if (tab) p.set("status", tab);
   const d = currentDay();
   if (d) p.set("day", d);
   if ($("search").value.trim()) p.set("search", $("search").value.trim());
-  const [rows, counts] = await Promise.all([api("/api/plots?" + p), api("/api/plots/counts?" + new URLSearchParams({day:d, archive}))]);
+  const [rows, counts] = await Promise.all([api("/api/plots?" + p), api("/api/plots/counts?" + new URLSearchParams({day:d}))]);
   if (request !== rowsRequest) return;
   dayCounts = counts;
-  $("archiveBtn").hidden = !counts.archived && archive !== "only";
-  $("archiveBtn").textContent = `🗄 الأرشيف القديم (${counts.archived || 0})`;
-  $("archiveBtn").classList.toggle("active", archive === "only");
-  $("archiveBtn").setAttribute("aria-pressed", archive === "only");
-  $("archiveNote").hidden = archive !== "only";
-  $("approveAll").hidden = archive === "only";
   renderDayPicker(); renderStats(); renderTabs();
   $("empty").hidden = rows.length > 0;
-  const canApprove = state?.dashboard_configured && archive !== "only";
+  const canApprove = state?.dashboard_configured;
   renderHeads();
   lastRows = rows;
   const shownIds = new Set(rows.map(r => r.id));
