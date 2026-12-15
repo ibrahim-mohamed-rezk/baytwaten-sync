@@ -66,8 +66,9 @@ class EltaiseerSource:
     label = 'التيسير'
     STALE_AFTER = STALE_AFTER
 
-    def __init__(self, on_new_plot, on_old_plot, client: httpx.AsyncClient | None = None):
+    def __init__(self, on_new_plot, on_old_plot, client: httpx.AsyncClient | None = None, on_release=None):
         self.on_new_plot, self.on_old_plot = on_new_plot, on_old_plot
+        self.on_release = on_release
         self.client = client
         self._owns_client = client is None
         self.base = (os.environ.get('ELTAISEER_URL') or 'https://eltaiseer.com/baitelwatan').rstrip('/')
@@ -195,6 +196,7 @@ class EltaiseerSource:
         stored = db.official_rows()
         today = datetime.now(db.TZ).date().isoformat()
         added = 0
+        released = []
         for row in rows:
             previous = stored.get(row['pid'])
             if row['status'] == 'reserved' and (
@@ -202,6 +204,7 @@ class EltaiseerSource:
                 previous is None and row['status_since'][:10] == today):
                 added += await self._reservation(row, zones) == 'new'
             elif previous and previous['status'] == 'reserved' and row['status'] == 'available':
+                released.append(row)
                 plot = to_plot(row, zones[str(row['zone_id'])], telegram_sectors())
                 linked = db.q('SELECT id FROM plots WHERE ident=? ORDER BY id DESC LIMIT 1',
                               (db.ident(plot['city'], plot['block'], plot['plot']),))
@@ -210,6 +213,8 @@ class EltaiseerSource:
                 notify('released', title, row['status_since'], level='warning', plot_id=pid, important=True)
                 db.log('official_release', pid, f"{row['pid']}: {row['status_since']}")
         db.official_save(rows)
+        if released and self.on_release:
+            await self.on_release(released)
         return added
 
     async def poll_once(self) -> int:

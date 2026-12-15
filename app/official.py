@@ -64,11 +64,8 @@ async def run_check(source: EltaiseerSource) -> dict:
         for row in rows:
             plot = to_plot(row, zones[str(row['zone_id'])], sectors)
             candidates = index.get(_index_key(plot['city'], plot['plot']), [])
-            pool, confident = dashboard.match(plot, candidates, db.get_region_alias(plot['city'], plot['sector']))
-            # السادات الحى المتميز: madinty splits a number into sub-plots (36-1-1, 36-1-2) that the official
-            # feed shows as one row with one status, so that status can't be pinned on either of them
-            subplot = len(pool) == 1 and pool[0]['plot'].count('-') >= 2
-            if not confident or len(pool) != 1 or subplot:
+            pool, pair = _match_pair(row, plot, candidates)
+            if pair is None:
                 result['unmatched'] += 1
                 if len(result['unmatched_examples']) < 200:
                     result['unmatched_examples'].append({k: plot[k] for k in ('city', 'sector', 'block', 'plot', 'area')})
@@ -76,24 +73,67 @@ async def run_check(source: EltaiseerSource) -> dict:
                     unmatched.append((plot, pool))
                 continue
             result['matched'] += 1
-            c = pool[0]
-            action = ('reserve' if row['status'] == 'reserved' and c['status'] == 'available' else
-                      'release' if row['status'] == 'available' and c['status'] == 'reserved' else None)
+            action = _action(pair)
             if action:
-                result[action].append(dict(dashboard_id=c['id'], plot=c['plot'], city=c['city'],
-                                           region=c['region'], area=c['area'], madinty_status=c['status'],
-                                           official_plot=str(row['pid']), square=row['square'],
-                                           official_status=row['status'], status_since=row['status_since']))
+                result[action].append(pair)
         result['aliases'] = alias_suggestions(unmatched)
         _save(result)
-        pairs = {f"{action}:{p['dashboard_id']}:{p['official_plot']}": p
-                 for action in ('reserve', 'release') for p in result[action]}
-        new = db.new_today('official_notified', result['checked_at'][:10], pairs)
-        if new:
-            notify('official', f"مدينتي مختلفة عن الموقع الرسمي في {len(new)} قطعة",
-                   '\n'.join(f"{pairs[k]['city']} – رقم {pairs[k]['plot']}" for k in sorted(new)[:10]),
-                   level='warning', important=True)
+        _notify_result(result)
         return result
+
+
+def _match_pair(row, plot, candidates):
+    pool, confident = dashboard.match(plot, candidates, db.get_region_alias(plot['city'], plot['sector']))
+    # The official feed cannot identify an individual madinty sub-plot.
+    if not confident or len(pool) != 1 or pool[0]['plot'].count('-') >= 2:
+        return pool, None
+    c = pool[0]
+    return pool, dict(dashboard_id=c['id'], plot=c['plot'], city=c['city'],
+                      region=c['region'], area=c['area'], madinty_status=c['status'],
+                      official_plot=str(row['pid']), square=row['square'],
+                      official_status=row['status'], status_since=row['status_since'])
+
+
+def _action(pair):
+    return ('reserve' if pair['official_status'] == 'reserved' and pair['madinty_status'] == 'available' else
+            'release' if pair['official_status'] == 'available' and pair['madinty_status'] == 'reserved' else None)
+
+
+def _notify_result(result):
+    pairs = {f"{action}:{p['dashboard_id']}:{p['official_plot']}": p
+             for action in ('reserve', 'release') for p in result[action]}
+    new = db.new_today('official_notified', result['checked_at'][:10], pairs)
+    if new:
+        notify('official', f"مدينتي مختلفة عن الموقع الرسمي في {len(new)} قطعة",
+               '\n'.join(f"{pairs[k]['city']} – رقم {pairs[k]['plot']}" for k in sorted(new)[:10]),
+               level='warning', important=True)
+
+
+async def check_rows(source, rows) -> list[dict]:
+    """Read-only targeted checks of official cancellations."""
+    async with _lock:
+        zones, sectors = db.official_zones(), telegram_sectors()
+        result = last_result() or dict(checked_at=db.now(), official=len(db.official_rows()), matched=0,
+                                      unmatched=0, unmatched_examples=[], reserve=[], release=[], aliases=[])
+        added = []
+        for row in rows:
+            zone = zones.get(str(row['zone_id']))  # a brand-new zone is saved after this poll; the hourly check covers it
+            if row['status'] != 'available' or zone is None:
+                continue
+            plot = to_plot(row, zone, sectors)
+            key = _index_key(plot['city'], plot['plot'])
+            candidates = [c for c in await dashboard.search(plot['plot'])
+                          if _index_key(c['city'], c['plot']) == key]
+            _, pair = _match_pair(row, plot, candidates)
+            if pair and _action(pair) == 'release':
+                for action in ('reserve', 'release'):
+                    result[action] = [p for p in result[action] if p['official_plot'] != pair['official_plot']]
+                result['release'].append(pair)
+                added.append(pair)
+        if added:  # checked_at stays the full check's time ("آخر فحص" on the compare page)
+            _save(result)
+            _notify_result(result)
+        return added
 
 
 async def fix(source, dashboard_id: str, action: str) -> dict:

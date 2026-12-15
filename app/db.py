@@ -139,6 +139,11 @@ def log(action: str, plot_id: int | None = None, detail: str = "") -> None:
       (now(), plot_id, action, detail))
 
 
+def prune_notifications(days: int = 90) -> None:
+    cutoff = (datetime.now(TZ) - timedelta(days=days)).isoformat()
+    x("DELETE FROM notifications WHERE read=1 AND julianday(at)<julianday(?)", (cutoff,))
+
+
 def official_rows() -> dict[str, dict]:
     return {r['pid']: r for r in q('SELECT * FROM official_plots')}
 

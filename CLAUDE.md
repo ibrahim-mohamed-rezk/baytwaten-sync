@@ -22,6 +22,16 @@ UI text is Egyptian Arabic, RTL.
 - Runs locally on the user's Windows machine (`start.bat`). A VPS is possible later.
 
 ## Layout
+- `app/backup.py`: online daily SQLite backup after 2 min, checked hourly; keeps 14 files in `backups/`.
+  `POST /api/backup` runs it now. The daily pass prunes read notifications older than 90 days, never the audit log.
+- `app/main.py`: `/api/plots` and `/api/plots/counts` accept `archive=hide|only|all` (default hide).
+  Archived means saved more than 2 days after posting; counts also include the day's `archived` total.
+  `POST /api/plots/bulk` handles mark-done/reject/reset/verify with status guards, at most 1000 ids; never reserves.
+  `day_summary(day)` / `GET /api/summary?day=` and `summary_loop()` send one important summary after 23:50 Cairo.
+  `GET /api/stats?day=&days=7` gives 24 hourly counts and 1..31 daily totals, excluding duplicate/rejected.
+- `EltaiseerSource.on_release` queues `official.check_rows(source, rows)` after saving cancellations.
+  It shares full-check matching rules and notification keys; only reads madinty and adds release pairs.
+  `dashboard.ZONE_CONCURRENCY = 3`: the full official scan reads up to three zones at a time, still retries each three times.
 - `app/parser.py`: parses a message into city/sector/block/plot/area/features/down_payment/day_count/project counts.
   `_number()` reads thousands separators ("1,050", "1،050", "١٬٠٥٠", "1 050" = 1050; a comma before 1-2 digits is a decimal).
   Before 2026-12-14 areas over 1000 read as 1; the 78 stored rows were fixed (log `area_fixed`).

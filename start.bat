@@ -4,4 +4,4 @@ if not exist .venv (
   python -m venv .venv
   .venv\Scripts\pip install -r requirements.txt
 )
-.venv\Scripts\python run.py
+.venv\Scripts\python run.py %*

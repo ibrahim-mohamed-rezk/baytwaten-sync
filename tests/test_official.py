@@ -220,6 +220,66 @@ async def test_subplots_are_never_listed():
     assert res['release'] == [] and res['reserve'] == [] and res['unmatched'] == 1
 
 
+async def test_check_rows_releases_only_and_replaces():
+    source = Stub()
+    db.official_zones_save({k: dict(z, name='test') for k, z in source.zones.items()})
+    db.x("DELETE FROM settings WHERE key='official_check'")
+    candidate = dict(fake.PLOTS['7002'], id='7002', status='reserved')
+    row = source.rows[1]
+    posts = list(fake.POSTS)
+    with patch.object(dashboard, 'search', AsyncMock(return_value=[candidate])) as search:
+        pairs = await official.check_rows(source, [row])
+        assert len(pairs) == 1 and pairs[0]['official_plot'] == '7002'
+        assert pairs[0]['madinty_status'] == 'reserved' and pairs[0]['official_status'] == 'available'
+        search.assert_awaited_once_with(row['plot_number'])
+        row['status_since'] = '2026-12-15 15:00:00'
+        again = await official.check_rows(source, [row])
+        assert len(again) == 1 and len(official.last_result()['release']) == 1
+        assert official.last_result()['release'][0]['status_since'] == row['status_since']
+        assert await official.check_rows(source, [source.rows[0]]) == []
+        assert search.await_count == 2
+    db.x("DELETE FROM settings WHERE key='official_check'")
+    with patch.object(dashboard, 'search', AsyncMock(return_value=[dict(candidate, status='available')])):
+        assert await official.check_rows(source, [row]) == []
+        assert official.last_result() is None  # nothing to add: nothing saved
+    # Same number in another city, ambiguity, uncertain areas and sub-plots never produce a release.
+    for pool in ([dict(candidate, city='another city')], [candidate, dict(candidate, id='other')],
+                 [dict(candidate, area=99999)], [dict(candidate, plot='38-1-1')]):
+        with patch.object(dashboard, 'search', AsyncMock(return_value=pool)):
+            assert await official.check_rows(source, [row]) == []
+    assert fake.POSTS == posts
+
+
+async def test_zone_concurrency_and_retries():
+    active = peak = 0
+    attempts = {}
+
+    async def read(q, zone_id):
+        nonlocal active, peak
+        attempts[zone_id] = attempts.get(zone_id, 0) + 1
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0)
+            if zone_id == '0' and attempts[zone_id] < 3:
+                raise httpx.ConnectError('fake failure')
+            return [dict(id=zone_id), dict(id='shared')]
+        finally:
+            active -= 1
+
+    sleep = asyncio.sleep
+
+    async def tick(_):
+        await sleep(0)
+
+    with patch.object(dashboard, 'zones', AsyncMock(return_value=[dict(id=str(n)) for n in range(7)])), \
+         patch.object(dashboard, '_all_pages', read), patch.object(dashboard.asyncio, 'sleep', tick):
+        rows = await dashboard.all_plots()
+    assert peak == dashboard.ZONE_CONCURRENCY == 3 and attempts['0'] == 3
+    assert {r['id'] for r in rows} == {'shared', *(str(n) for n in range(7))}
+    assert len(rows) == 8
+
+
 async def run():
     dashboard._client = httpx.AsyncClient(transport=httpx.ASGITransport(app=fake.app),
                                          base_url='http://fake', follow_redirects=True)

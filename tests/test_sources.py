@@ -192,7 +192,21 @@ async def test_delta_reservation_and_release():
     before = one(row_id_of('0'))['status']
     fake.change('3', 'reserved', f'{today} 12:59:12')
     fake.change('0', 'available', f'{today} 13:00:00')
-    assert await src.poll_once() == 1 and fake.calls['/api/delta'] == 1
+    released = []
+
+    async def on_release(rows):
+        assert db.official_rows()['0']['status'] == 'available'
+        released.extend(rows)
+
+    src.on_release = on_release
+    try:
+        assert await src.poll_once() == 1 and fake.calls['/api/delta'] == 1
+        assert [r['pid'] for r in released] == ['0']
+        assert released[0]['status'] == 'available'
+        await src.poll_once()
+        assert len(released) == 1
+    finally:
+        src.on_release = None
     assert db.q("SELECT 1 FROM notifications WHERE kind='released' AND important=1")
     assert one(row_id_of('0'))['status'] == before
     assert db.get_setting('eltaiseer_since_event') == '812'

@@ -246,21 +246,25 @@ async def reserved_on(day: str) -> list[dict]:
     return await _all_pages("", status="reserved", reserved_from=day, reserved_to=day)
 
 
+ZONE_CONCURRENCY = 3
+
+
 async def all_plots() -> list[dict]:
-    """Read every zone sequentially, deduplicating plots across pages and zones."""
-    out = {}
-    for zone in await zones():
-        for attempt in range(3):  # ~80 requests: one dropped connection must not lose the whole scan
-            try:
-                rows = await _all_pages("", zone_id=zone['id'])
-                break
-            except (httpx.TransportError, httpx.HTTPStatusError):
-                if attempt == 2:
-                    raise
-                await asyncio.sleep(3 * (attempt + 1))
-        for row in rows:
-            out[row['id']] = row
-    return list(out.values())
+    """Read up to three zones at a time, deduplicating by plot id."""
+    semaphore = asyncio.Semaphore(ZONE_CONCURRENCY)
+
+    async def read(zone):
+        async with semaphore:
+            for attempt in range(3):
+                try:
+                    return await _all_pages("", zone_id=zone['id'])
+                except (httpx.TransportError, httpx.HTTPStatusError):
+                    if attempt == 2:
+                        raise
+                    await asyncio.sleep(3 * (attempt + 1))
+
+    batches = await asyncio.gather(*(read(zone) for zone in await zones()))
+    return list({row['id']: row for rows in batches for row in rows}.values())
 
 
 # ---------- reserve (AJAX) ----------

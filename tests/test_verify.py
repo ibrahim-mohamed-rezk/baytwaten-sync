@@ -386,6 +386,181 @@ async def test_cross_source_rows_merge_on_link():
     assert (row(overlap)["status"], row(overlap)["dashboard_id"]) == ("done", "9700")
 
 
+async def test_bulk_actions_and_guards():
+    from unittest.mock import patch
+    ids = [add_plot('bulk', 'bulk', str(n), 500) for n in range(6)]
+    for pid, status in zip(ids, ('pending', 'failed', 'done', 'rejected', 'duplicate', 'pending')):
+        db.update_plot(pid, status=status)
+    posts = list(fake.POSTS)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://panel') as client:
+        async def bulk(action, selected):
+            return await client.post('/api/plots/bulk', json=dict(action=action, ids=selected))
+
+        assert (await bulk('bad', ids)).status_code == 400
+        assert (await bulk('reset', [ids[0]] * 1001)).status_code == 400
+        assert (await bulk('mark-done', ids[:5] + [999999])).json() == dict(changed=2, skipped=4)
+        assert row(ids[0])['note'] == 'اتحدّثت يدوي'
+        assert (await bulk('reject', ids)).json() == dict(changed=1, skipped=5)
+        assert (await bulk('reset', ids)).json() == dict(changed=6, skipped=0)
+        assert all(row(pid)['status'] == 'pending' and row(pid)['note'] is None for pid in ids)
+        db.update_plot(ids[1], status='failed')
+        with patch.object(main, 'enqueue') as enqueue:
+            assert (await bulk('verify', ids[:2] + [999999])).json() == dict(queued=1)
+            enqueue.assert_called_once_with(ids[0], 'verify')
+        assert (await bulk('reset', ids[:1])).json() == dict(changed=0, skipped=1)
+        assert (await bulk('reject', ids[:2])).json() == dict(changed=2, skipped=0)
+    for action, pid in (('mark_done', ids[0]), ('reject', ids[1]), ('reset', ids[2])):
+        assert db.q('SELECT 1 FROM log WHERE action=? AND plot_id=?', (action, pid))
+    assert fake.POSTS == posts
+
+
+async def test_archive_filters():
+    live, archived = [add_plot('archive', 'archive', str(n), 500) for n in range(2)]
+    for pid in (live, archived):
+        db.x('UPDATE plots SET posted_at=?, created_at=? WHERE id=?',
+             ('2025-08-01T10:00:00', '2025-08-01T10:01:00' if pid == live else '2025-08-31T10:00:00', pid))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://panel') as client:
+        for mode, expected in (('', {live}), ('hide', {live}), ('only', {archived}), ('all', {live, archived})):
+            params = dict(day='2025-08-01')
+            if mode:
+                params['archive'] = mode
+            rows = (await client.get('/api/plots', params=params)).json()
+            assert {r['id'] for r in rows} == expected
+            counts = (await client.get('/api/plots/counts', params=params)).json()
+            assert counts == dict(pending=len(expected), archived=1)
+        assert (await client.get('/api/plots?archive=bad')).status_code == 400
+        assert (await client.get('/api/plots/counts?archive=bad')).status_code == 400
+
+
+async def test_summary_and_stats():
+    from datetime import datetime
+    from unittest.mock import patch
+    day = '2025-07-15'
+    ids = [add_plot('summary', 'summary', str(n), 500) for n in range(6)]
+    for n, (pid, status) in enumerate(zip(ids, ('done', 'pending', 'failed', 'duplicate', 'rejected', 'done'))):
+        db.x('UPDATE plots SET posted_at=?, status=?, source=?, sources=? WHERE id=?',
+             (f'{day}T{n:02d}:00:00', status, ('telegram', 'eltaiseer', 'rabie')[n % 3],
+              'telegram,eltaiseer' if n == 0 else 'telegram', pid))
+    previous = add_plot('stats', 'stats', 'previous', 500)
+    db.x('UPDATE plots SET posted_at=? WHERE id=?', ('2025-07-14T23:00:00', previous))
+    with patch.object(main, '_last_compare', dict(day=day, wrong=2)):
+        summary = main.day_summary(day)
+        assert summary['total'] == 6 and summary['counts'] == dict(done=2, pending=1, failed=1, duplicate=1, rejected=1)
+        assert summary['sources'] == dict(telegram=2, eltaiseer=2, rabie=2)
+        assert summary['confirmed'] == 1 and summary['wrong'] == 2
+        assert summary['unparsed'] == 0 and summary['missing'] == []
+        assert main.day_summary('2025-07-14')['wrong'] is None
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://panel') as client:
+            assert (await client.get('/api/summary', params=dict(day=day))).json() == summary
+            stats = (await client.get('/api/stats', params=dict(day=day, days=2))).json()
+            assert len(stats['hours']) == 24 and sum(stats['hours']) == 4
+            assert stats['hours'][:6] == [1, 1, 1, 0, 0, 1]
+            assert stats['days'] == [dict(day='2025-07-14', total=1, done=0, pending=1, failed=0),
+                                     dict(day=day, total=4, done=2, pending=1, failed=1)]
+            assert len((await client.get('/api/stats')).json()['days']) == 7
+            for days in (0, 32):
+                assert (await client.get('/api/stats', params=dict(days=days))).status_code == 422
+    assert not main.summary_due(datetime(2025, 7, 15, 23, 49), None)
+    assert main.summary_due(datetime(2025, 7, 15, 23, 50), None)
+    assert not main.summary_due(datetime(2025, 7, 15, 23, 59), day)
+
+
+async def test_backup_and_notification_retention():
+    import sqlite3
+    from contextlib import closing
+    from datetime import datetime, timedelta
+    from app import backup
+    with tempfile.TemporaryDirectory() as directory:
+        dest = Path(directory)
+        path = backup.backup_now(dest)
+        with closing(sqlite3.connect(path)) as conn:
+            assert conn.execute("SELECT name FROM sqlite_master WHERE name='plots'").fetchone()
+            assert conn.execute('SELECT COUNT(*) FROM plots').fetchone()[0] == db.q('SELECT COUNT(*) n FROM plots')[0]['n']
+        assert backup.backup_now(dest) == path
+        for n in range(15):
+            (dest / f'data-2000-01-{n + 1:02d}.sqlite3').touch()
+        backup.prune(dest)
+        assert len(list(dest.glob('data-*.sqlite3'))) == 14
+        assert path.exists() and not (dest / 'data-2000-01-01.sqlite3').exists()
+    now = datetime.now(db.TZ)
+    ids = []
+    for days, read in ((91, 1), (91, 0), (89, 1)):
+        ids.append(db.x("INSERT INTO notifications(at,kind,title,read,level) VALUES(?,?,?,?,'info')",
+                        ((now - timedelta(days=days)).isoformat(), 'test', 'اختبار', read)))
+    logs = db.q('SELECT * FROM log')
+    db.prune_notifications()
+    assert not db.q('SELECT 1 FROM notifications WHERE id=?', (ids[0],))
+    assert all(db.q('SELECT 1 FROM notifications WHERE id=?', (pid,)) for pid in ids[1:])
+    assert db.q('SELECT * FROM log') == logs
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://panel') as client:
+        response = await client.post('/api/backup')
+        assert response.status_code == 200 and response.json()['size'] > 0
+        assert (db.DB_PATH.parent / 'backups' / response.json()['file']).exists()
+
+
+async def test_summary_loop_sends_once():
+    from datetime import datetime
+    from unittest.mock import patch
+    day = '2025-07-15'
+    sent = db.get_setting('summary_sent')
+    db.set_setting('summary_sent', '')
+    ticks = 0
+
+    async def tick(seconds):
+        nonlocal ticks
+        assert seconds == 60
+        ticks += 1
+        if ticks == 2:
+            raise asyncio.CancelledError
+
+    try:
+        with patch.object(main, 'datetime') as clock, patch.object(main.asyncio, 'sleep', tick), \
+             patch.object(main, 'notify') as notify:
+            clock.now.return_value = datetime(2025, 7, 15, 23, 50, tzinfo=db.TZ)
+            try:
+                await main.summary_loop()
+            except asyncio.CancelledError:
+                pass
+            notify.assert_called_once()
+            args, kwargs = notify.call_args
+            assert args[:2] == ('summary', f'📊 ملخص يوم {day}') and kwargs['important']
+            assert 'التليجرام 2' in args[2] and 'التيسير 2' in args[2] and 'م. ربيع 2' in args[2]
+            assert '0 ' not in args[2]
+            assert db.get_setting('summary_sent') == day
+        with patch.object(db, 'unparsed', return_value=[{}, {}]), \
+             patch.object(db, 'missing_day_counts', return_value=[3, 4]):
+            summary = main.day_summary(day)
+            assert summary['unparsed'] == 2 and summary['missing'] == [3, 4]
+    finally:
+        if sent is None:
+            db.x("DELETE FROM settings WHERE key='summary_sent'")
+        else:
+            db.set_setting('summary_sent', sent)
+
+
+async def test_release_callback_runs_in_background():
+    from unittest.mock import patch
+    entered, finish = asyncio.Event(), asyncio.Event()
+    rows = [dict(pid='release')]
+
+    async def check(source, changed):
+        assert source is main.eltaiseer and changed is rows
+        entered.set()
+        await finish.wait()
+        raise RuntimeError('fake release failure')
+
+    with patch.object(main.official, 'check_rows', check), patch.object(main.logging, 'exception'), \
+         patch.object(db, 'log') as log:
+        await main.on_release(rows)
+        await entered.wait()
+        tasks = list(main._release_tasks)
+        assert len(tasks) == 1 and not tasks[0].done()
+        finish.set()
+        await asyncio.gather(*tasks)
+        log.assert_called_once_with('error', detail='official release: fake release failure')
+    assert not main._release_tasks
+
+
 async def run():
     main.JOB_DELAY = 0
     worker = asyncio.create_task(main.worker())

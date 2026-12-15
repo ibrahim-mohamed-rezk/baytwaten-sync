@@ -6,7 +6,7 @@ import os
 import re
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -14,12 +14,12 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-from fastapi import FastAPI, HTTPException, Request  # noqa: E402
+from fastapi import FastAPI, HTTPException, Query, Request  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
-from . import dashboard, db  # noqa: E402
+from . import backup, dashboard, db  # noqa: E402
 from .notify import notify, show_windows_toast, unread_important, windows_enabled  # noqa: E402
 from .listener import Listener  # noqa: E402
 from .sources import Sources, TelegramSource  # noqa: E402
@@ -293,6 +293,54 @@ async def worker():
 _last_compare: dict = {}
 
 
+def day_summary(day: str) -> dict:
+    rows = db.q('SELECT status, source, sources FROM plots WHERE posted_at LIKE ?', (day + '%',))
+    counts = {status: sum(r['status'] == status for r in rows)
+              for status in ('pending', 'done', 'failed', 'duplicate', 'rejected')}
+    sources = {source: sum(r['source'] == source for r in rows) for source in db.SOURCE_LABELS}
+    return dict(day=day, total=len(rows), counts=counts, sources=sources,
+                confirmed=sum(len(set(filter(None, (r['sources'] or '').split(',')))) > 1 for r in rows),
+                unparsed=len(db.unparsed(day)), missing=db.missing_day_counts(day),
+                wrong=_last_compare.get('wrong') if _last_compare.get('day') == day else None)
+
+
+def summary_due(now: datetime, sent: str | None) -> bool:
+    return (now.hour, now.minute) >= (23, 50) and sent != now.date().isoformat()
+
+
+def _summary_body(summary: dict) -> str:
+    parts = [f"{summary['total']} حجز"]
+    for status, label in (('done', 'اتحدّث'), ('pending', 'منتظر'), ('failed', 'محتاج مراجعة')):
+        if n := summary['counts'][status]:
+            parts.append(f'{n} {label}')
+    groups = ['، '.join(parts)]
+    sources = [f'{label} {summary["sources"][source]}' for source, label in db.SOURCE_LABELS.items()
+               if summary['sources'][source]]
+    if sources:
+        groups.append('، '.join(sources))
+    for key, label in (('confirmed', 'أكدهم أكتر من مصدر'), ('unparsed', 'رسالة مااتقرتش')):
+        if summary[key]:
+            groups.append(f'{summary[key]} {label}')
+    if summary['missing']:
+        groups.append(f"{len(summary['missing'])} عداد ناقص")
+    if summary['wrong']:
+        groups.append(f"{summary['wrong']} في مدينتي من غير رسالة")
+    return ' | '.join(groups)
+
+
+async def summary_loop():
+    while True:
+        try:
+            now = datetime.now(db.TZ)
+            if summary_due(now, db.get_setting('summary_sent')):
+                day = now.date().isoformat()
+                notify('summary', f'📊 ملخص يوم {day}', _summary_body(day_summary(day)), important=True)
+                db.set_setting('summary_sent', day)
+        except Exception:
+            logging.exception('daily summary failed')
+        await asyncio.sleep(60)
+
+
 async def compare_day(day: str) -> dict:
     """READ-ONLY: the dashboard's own "reserved on `day`" list vs our Telegram rows.
 
@@ -493,8 +541,24 @@ async def on_old_plot(plot_id: int):
     enqueue(plot_id, "verify")
 
 
+_release_tasks: set[asyncio.Task] = set()
+
+
+async def on_release(rows: list[dict]):
+    async def check():
+        try:
+            await official.check_rows(eltaiseer, rows)
+        except Exception as e:
+            logging.exception('official release check failed')
+            db.log('error', detail=f'official release: {e}')
+
+    task = asyncio.create_task(check())
+    _release_tasks.add(task)
+    task.add_done_callback(_release_tasks.discard)
+
+
 listener = Listener(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
-eltaiseer = EltaiseerSource(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
+eltaiseer = EltaiseerSource(on_new_plot=on_new_plot, on_old_plot=on_old_plot, on_release=on_release)
 rabie = RabieSource(on_new_plot=on_new_plot, on_old_plot=on_old_plot)
 sources = Sources([TelegramSource(listener), eltaiseer, rabie])
 
@@ -503,7 +567,8 @@ sources = Sources([TelegramSource(listener), eltaiseer, rabie])
 async def lifespan(app):
     tasks = [asyncio.create_task(worker()), asyncio.create_task(recheck_loop()),
              asyncio.create_task(compare_loop()), asyncio.create_task(sources.watch()),
-             asyncio.create_task(official_loop())]
+             asyncio.create_task(official_loop()), asyncio.create_task(backup.backup_loop()),
+             asyncio.create_task(summary_loop())]
     if db.get_setting("listener_enabled") == "1":
         result = await sources.start_all()
         labels = {s['name']: s['label'] for s in sources.states()}
@@ -513,6 +578,7 @@ async def lifespan(app):
     try:
         yield
     finally:
+        tasks.extend(_release_tasks)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -527,6 +593,68 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")  # shell.css / shell.js shared by every page
+
+
+@app.post('/api/backup')
+async def create_backup():
+    path = await asyncio.to_thread(backup.backup_now)
+    await asyncio.to_thread(backup.prune, path.parent)
+    db.prune_notifications(days=90)
+    db.log('backup', detail=path.name)
+    return {'file': path.name, 'size': path.stat().st_size}
+
+
+@app.get('/api/summary')
+def summary_day(day: str | None = None):
+    return day_summary(day or _today())
+
+
+@app.get('/api/stats')
+def stats(day: str | None = None, days: int = Query(7, ge=1, le=31)):
+    day = day or _today()
+    try:
+        end = datetime.strptime(day, '%Y-%m-%d').date()
+    except ValueError:
+        raise HTTPException(400, 'التاريخ مش صحيح')
+    dates = [(end - timedelta(days=i)).isoformat() for i in reversed(range(days))]
+    rows = db.q("SELECT posted_at, status FROM plots WHERE substr(posted_at,1,10)>=? "
+                "AND substr(posted_at,1,10)<=? AND status NOT IN ('duplicate','rejected')", (dates[0], day))
+    hours = [0] * 24
+    buckets = {d: dict(day=d, total=0, done=0, pending=0, failed=0) for d in dates}
+    for row in rows:
+        posted = row['posted_at']
+        bucket = buckets[posted[:10]]
+        bucket['total'] += 1
+        bucket[row['status']] += 1
+        if posted[:10] == day:
+            hours[int(posted[11:13])] += 1
+    return dict(hours=hours, days=list(buckets.values()))
+
+
+class BulkAction(BaseModel):
+    ids: list[int]
+    action: str
+
+
+@app.post('/api/plots/bulk')
+async def bulk_plots(body: BulkAction):
+    if body.action not in ('mark-done', 'reject', 'reset', 'verify'):
+        raise HTTPException(400, 'الإجراء مش معروف')
+    if len(body.ids) > 1000:
+        raise HTTPException(400, 'اختار ١٠٠٠ حجز بالكتير')
+    changed = 0
+    for plot_id in dict.fromkeys(body.ids):
+        rows = db.q('SELECT status FROM plots WHERE id=?', (plot_id,))
+        allowed = ('done', 'rejected', 'failed', 'duplicate') if body.action == 'reset' else (
+            ('pending',) if body.action == 'verify' else ('pending', 'failed'))
+        if not rows or rows[0]['status'] not in allowed:
+            continue
+        if body.action == 'verify':
+            enqueue(plot_id, 'verify')
+        else:
+            {'mark-done': mark_done, 'reject': reject, 'reset': reset}[body.action](plot_id)
+        changed += 1
+    return {'queued': changed} if body.action == 'verify' else {'changed': changed, 'skipped': len(body.ids) - changed}
 
 
 @app.get("/")
@@ -571,17 +699,26 @@ def state():
     }
 
 
+def _archive_sql(archive: str) -> str:
+    archived = "COALESCE(julianday(created_at)-julianday(posted_at)>2, 0)"
+    if archive not in ('hide', 'only', 'all'):
+        raise HTTPException(400, 'اختار hide أو only أو all للأرشيف')
+    return {'hide': f' AND NOT ({archived})', 'only': f' AND ({archived})', 'all': ''}[archive]
+
+
 @app.get("/api/plots/counts")
-def plot_counts(day: str | None = None):
+def plot_counts(day: str | None = None, archive: str = 'hide'):
     """Rows per status for one day (YYYY-MM-DD), or for every day when `day` is empty: the panel's tabs and cards."""
-    rows = db.q("SELECT status, COUNT(*) n FROM plots" + (" WHERE posted_at LIKE ?" if day else "") + " GROUP BY status",
-                (day + "%",) if day else ())
-    return {r["status"]: r["n"] for r in rows}
+    where = ' WHERE 1=1' + (' AND posted_at LIKE ?' if day else '')
+    args = (day + '%',) if day else ()
+    rows = db.q('SELECT status, COUNT(*) n FROM plots' + where + _archive_sql(archive) + ' GROUP BY status', args)
+    return {**{r['status']: r['n'] for r in rows},
+            'archived': db.q('SELECT COUNT(*) n FROM plots' + where + _archive_sql('only'), args)[0]['n']}
 
 
 @app.get("/api/plots")
-def plots(status: str | None = None, day: str | None = None, search: str | None = None):
-    sql, args = "SELECT * FROM plots WHERE 1=1", []
+def plots(status: str | None = None, day: str | None = None, search: str | None = None, archive: str = 'hide'):
+    sql, args = "SELECT * FROM plots WHERE 1=1" + _archive_sql(archive), []
     if status:
         sql += " AND status=?"; args.append(status)
     if day:
