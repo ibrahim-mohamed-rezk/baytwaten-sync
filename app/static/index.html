@@ -410,10 +410,14 @@ function renderState(s) {
 function renderStats() {
   const c = dayCounts, total = TABS.reduce((n, [k]) => n + (k ? c[k] || 0 : 0), 0), d = currentDay(), L = state?.listener || {};
   const label = !d ? "كل الحجوزات" : d === state?.today ? "حجوزات النهارده" : `حجوزات ${d}`;
-  $("stats").innerHTML = [["blue", total, label], ["amber", c.pending || 0, "منتظر"],
+  // the total counts the archive too (the table and the other cards leave it out), so it matches madinty's own count
+  const archived = archive === "only" ? 0 : c.archived || 0;
+  const totalNote = archive === "only" ? "الأرشيف القديم بس" : archived ? `منهم ${archived} في الأرشيف` : "";
+  $("stats").innerHTML = [["blue", total + archived, label, totalNote], ["amber", c.pending || 0, "منتظر"],
     ["green", c.done || 0, "اتحدّث"], [c.failed ? "red" : "gray", c.failed || 0, "محتاج مراجعة"],
     ["gray", L.last_message_at ? t12(L.last_message_at) : "—", "آخر رسالة"]]
-    .map(([cls, v, l]) => `<div class="card stat ${cls}"><b>${v}</b><span>${l}</span></div>`).join("");
+    .map(([cls, v, l, note]) => `<div class="card stat ${cls}"><b>${v}</b><span>${l}</span>${note
+      ? `<span class="sub">${esc(note)}</span>` : ""}</div>`).join("");
 }
 
 function renderDayPicker() {
