@@ -307,6 +307,7 @@ UI text is Egyptian Arabic, RTL.
     " - " parts each equal 🏘 or a block run: "منطقة عمرانى 2 جنوب طريق الواحات - الحي الثاني" = 🏘 + block's "الحى الثانى".
   - A region of 🏘 (or a block run) plus a trailing code the block names matches too: القاهرة الجديدة "الحى الرابع منطقة
     بيت وطن E" for 🏘 "الحى الرابع منطقة بيت وطن" + block "الحى الرابع - منطقة (E)" (~130 backfilled rows, 2026-12-15).
+    A leading منطقة may wrap them: دمياط الجديدة "منطقة غرب المدينة (E)" for block "غرب المدينة - منطقة ( E )".
   - The region matches if it equals 🏘 or any run of whole " - " parts of the block (first part, whole block, last two…).
     أسوان: block "منطقة 350 فدان - جنوب الحى السياحى - منطقة (2)" holds the region "جنوب الحى السياحى - منطقة (٢)". Example: السادات 🏘
     "المحور المركزى" with block "المحور المركزى الثانى - منطقة D" matches the region "المحور المركزى الثانى".

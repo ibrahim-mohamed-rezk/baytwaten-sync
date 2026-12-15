@@ -479,5 +479,6 @@ def region_ok(region: str | None, plot: dict, region_alias: str | None = None) -
         return True
     # القاهرة الجديدة: madinty "الحى الرابع منطقة بيت وطن E" = 🏘 "الحى الرابع منطقة بيت وطن" + the block's own code
     # "الحى الرابع - منطقة (E)". Only a code the block names; a different letter is a different region.
+    # دمياط الجديدة: madinty "منطقة غرب المدينة (E)" for block "غرب المدينة - منطقة ( E )": a leading منطقة may wrap them.
     head, _, tail = _key(region).rpartition(" ")
-    return bool(head) and tail in block_codes(plot) and head in wanted
+    return bool(head) and tail in block_codes(plot) and (head in wanted or head.removeprefix("منطقه ") in wanted)

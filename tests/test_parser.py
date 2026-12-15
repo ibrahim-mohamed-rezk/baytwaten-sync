@@ -241,6 +241,19 @@ def test_match_ordinal_neighborhood_with_letter():
     assert [c["id"] for c in pool] == ["21679"] and confident, pool
 
 
+def test_match_region_wrapped_in_mantiqa():
+    """Real دمياط الجديدة row (2026-12-15): madinty "منطقة غرب المدينة (E)" = block "غرب المدينة - منطقة ( E )"."""
+    rows = [{"id": "42", "plot": "54", "city": "دمياط الجديدة", "region": "منطقة غرب المدينة (E)", "neighborhood": "",
+             "area": 509.01, "status": "reserved"},
+            {"id": "43", "plot": "54", "city": "دمياط الجديدة", "region": "منطقة غرب المدينة (B)", "neighborhood": "",
+             "area": 509.01, "status": "reserved"}]
+    tg = {"city": "دمياط الجديدة", "sector": "غرب المدينة", "block": "غرب المدينة - منطقة ( E )", "plot": "54", "area": 509.01}
+    pool, confident = match(tg, rows)
+    assert [c["id"] for c in pool] == ["42"] and confident, pool
+    tg["block"] = "غرب المدينة - منطقة ( J )"  # a letter neither region has: never confident
+    assert not match(tg, rows)[1]
+
+
 def test_match_ordinal_neighborhood():
     """Real أسيوط الجديدة rows (2026-11-10): block "المجاورة الرابعة" (a word, not a digit) and 🏘
     "الحى السادس مجاورة (4-5)"; madinty has "37-4" in "الحى السادس - المجاورة 4 - 5"."""
