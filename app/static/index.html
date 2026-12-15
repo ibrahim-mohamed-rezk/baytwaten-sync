@@ -74,6 +74,8 @@
   .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; background:var(--soft); }
   .pill.reserved { background:var(--err-pill); color:var(--err-text); } .pill.available { background:var(--ok-pill); color:var(--ok-text); }
   .charts { padding:14px; margin-bottom:14px; }
+  .charts summary { cursor:pointer; font-weight:600; user-select:none; }
+  .charts[open] summary { margin-bottom:10px; }
   .chart-grid { display:grid; grid-template-columns:1fr 1fr; gap:24px; }
   .chart-grid.single { grid-template-columns:1fr; }
   .chart { position:relative; min-width:0; }
@@ -137,14 +139,15 @@
   <div id="dashBox" class="alert">الربط مع الداشبورد لسه مش جاهز. لحد ما يجهز: اضغط على رقم القطعة عشان تنسخه، حدّثها في الداشبورد، وبعدين اضغط "تم يدوي".</div>
 
   <div class="stats" id="stats"></div>
-  <section class="card charts" aria-label="إحصائيات الحجوزات">
+  <details class="card charts" id="chartsBox" open>
+    <summary>📊 الإحصائيات</summary>
     <div class="chart-grid" id="chartGrid">
       <div class="chart" id="hourChart"><h2>الحجوزات بالساعة</h2><div id="hourSvg"></div></div>
       <div class="chart" id="daysChart"><h2>آخر 7 أيام</h2><div id="daysSvg"></div></div>
     </div>
     <p class="muted">الإحصائيات من كل الحجوزات، ماعدا المكرر والمرفوض.</p>
     <p class="muted" id="chartError" role="status" hidden></p>
-  </section>
+  </details>
 
   <div class="toolbar">
     <div class="tabs" id="tabs"></div>
@@ -330,6 +333,11 @@ const chartResize = new ResizeObserver(entries => entries.forEach(({target}) => 
   if (target.clientWidth && target._chartArgs && target.clientWidth !== target._chartWidth) drawChart(...target._chartArgs);
 }));
 chartResize.observe($("hourSvg")); chartResize.observe($("daysSvg"));
+// open / closed is remembered on this computer (the charts take room above the table)
+try { if (localStorage.getItem("charts_open") === "0") $("chartsBox").open = false; } catch {}
+$("chartsBox").addEventListener("toggle", () => {
+  try { localStorage.setItem("charts_open", $("chartsBox").open ? "1" : "0"); } catch {}
+});
 async function loadCharts() {
   const d = currentDay(), end = d || state?.today;
   if (!end) return;
