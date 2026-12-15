@@ -226,6 +226,27 @@ async def test_choices_and_refresh_failed():
     assert fake.POSTS[-1] == "8802" and fake.PLOTS["8801"]["status"] == "available"
 
 
+async def test_short_numbers_fall_back_to_city_zones():
+    """q=1 matches >10000 madinty plots, so the paged read stops early and missed the plot (248 old rows, 2026-12-15).
+    A cut-off search is read again zone by zone for the message's city."""
+    use_dashboard(httpx.ASGITransport(app=fake.app))
+    old = dashboard.PER_PAGE, dashboard.MAX_PAGES
+    dashboard.PER_PAGE = dashboard.MAX_PAGES = 1
+    try:  # page 1 of q=38 holds only 7001 (العبور); 7002 is in السادات
+        assert [r["id"] for r in await dashboard.search("38")] == ["7001"]
+        assert {r["id"] for r in await dashboard.search_in_city("38", "السادات")} == {"7002"}
+        assert {r["id"] for r in await dashboard.search_in_city("38", "مدينة مش موجودة")} == {"7001"}
+    finally:
+        dashboard.PER_PAGE, dashboard.MAX_PAGES = old
+    # a short number goes to the city's zones even when nothing is cut off; a longer one keeps the global search
+    assert {r["id"] for r in await dashboard.search_in_city("38", "السادات")} == {"7002"}
+    old_short, dashboard.SHORT_NUMBER = dashboard.SHORT_NUMBER, 1
+    try:
+        assert {r["id"] for r in await dashboard.search_in_city("38", "السادات")} >= {"7001", "7002"}
+    finally:
+        dashboard.SHORT_NUMBER = old_short
+
+
 async def test_candidates_region_and_id():
     use_dashboard(httpx.ASGITransport(app=fake.app))
     p = add_plot("العبور الجديدة", "الحى 24 -منطقة TJ", "271", 500)

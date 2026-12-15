@@ -67,12 +67,13 @@ COMPARE_EVERY = 900  # compare today's dashboard reservations with Telegram, war
 _search_cache: dict[str, tuple[float, list[dict]]] = {}
 
 
-async def _search(number: str, cached: bool) -> list[dict]:
-    hit = _search_cache.get(number)
+async def _search(number: str, cached: bool, city: str = "") -> list[dict]:
+    key = f"{number}|{normalize(city)}"
+    hit = _search_cache.get(key)
     if cached and hit and time.monotonic() - hit[0] < SEARCH_TTL:
         return hit[1]
-    rows = await dashboard.search(number)
-    _search_cache[number] = (time.monotonic(), rows)
+    rows = await dashboard.search_in_city(number, city)
+    _search_cache[key] = (time.monotonic(), rows)
     return rows
 
 
@@ -90,7 +91,7 @@ async def find_target(plot: dict, force_id: str | None = None, cached: bool = Fa
         if not target:
             return None, False, None, f"القطعة #{force_id} مش موجودة في الداشبورد", []
         return target, True, None, None, []
-    found = await _search(q or plot["plot"], cached)
+    found = await _search(q or plot["plot"], cached, plot["city"])
     pool, confident = dashboard.match(plot, found, db.get_region_alias(plot["city"], plot["sector"]))
     if not pool:
         return None, False, None, f"مفيش قطعة رقم {plot['plot']} في {plot['city']} على الداشبورد", []
@@ -164,7 +165,7 @@ async def approve(plot_id: int, by: str = "manual", force_id: str | None = None,
             raise LookupError(f"حالة القطعة في الداشبورد \"{target['status']}\"، مش متاحة")
         else:
             await dashboard.reserve(target["id"])
-            _search_cache.pop(plot["plot"], None)
+            _search_cache.pop(f"{plot['plot']}|{normalize(plot['city'])}", None)
             note = None
         if _merge_if_linked(plot_id, target["id"]):
             return _get_plot(plot_id)
@@ -385,7 +386,7 @@ async def compare_day(day: str) -> dict:
         d = None
         if r["dashboard_id"]:  # look up when the dashboard did reserve it (cached search, read-only)
             try:
-                d = next((c for c in await _search(r["plot"], cached=True) if c["id"] == r["dashboard_id"]), None)
+                d = next((c for c in await _search(r["plot"], cached=True, city=r["city"]) if c["id"] == r["dashboard_id"]), None)
             except Exception:
                 logging.getLogger("compare").exception("lookup of plot %s failed", r["plot"])
         d = d or {"id": r["dashboard_id"], "plot": r["plot"], "city": r["city"], "region": r["sector"],
@@ -753,7 +754,7 @@ async def candidates(plot_id: int, q: str | None = None, region: str | None = No
                 merged.update({c["id"]: c for c in await dashboard.search(query, zone_id=z["id"])})
             found = list(merged.values())
         else:
-            found = await dashboard.search(query)
+            found = await dashboard.search_in_city(query, plot["city"])
     except dashboard.NotConfigured as e:
         raise HTTPException(409, str(e))
     except Exception as e:

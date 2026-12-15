@@ -27,6 +27,11 @@ UI text is Egyptian Arabic, RTL.
 - `app/main.py`: `POST /api/plots/bulk` handles mark-done/reject/reset/verify with status guards, at most 1000 ids; never reserves.
   `day_summary(day)` / `GET /api/summary?day=` and `summary_loop()` send one important summary after 23:50 Cairo.
   `GET /api/stats?day=&days=7` gives 24 hourly counts and 1..31 daily totals, excluding duplicate/rejected.
+- `dashboard.search_in_city(number, city)` is the search every check uses (find_target, compare, check_rows, candidates).
+  A number of 1-3 characters (`SHORT_NUMBER`) reads the city's zones (labels "region (city)") one by one, and a longer one
+  does so only when its global search hit `MAX_PAGES`. `q=1` matches >10000 plots, so the global read stopped before
+  the plot: 248 backfilled rows (all short numbers) stayed pending though madinty had them reserved (2026-12-15).
+  No hit in the city's zones falls back to the global search. Search cache key = number|city.
 - `EltaiseerSource.on_release` queues `official.check_rows(source, rows)` after saving cancellations.
   It shares full-check matching rules and notification keys; only reads madinty and adds release pairs.
   `dashboard.ZONE_CONCURRENCY = 3`: the full official scan reads up to three zones at a time, still retries each three times.

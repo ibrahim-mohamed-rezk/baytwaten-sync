@@ -185,16 +185,20 @@ async def _get_page(q: str, page: int, per_page: int, **filters) -> list[dict]:
 
 
 async def _all_pages(q: str, **filters) -> list[dict]:
+    return (await _all_pages_info(q, **filters))[0]
+
+
+async def _all_pages_info(q: str, **filters) -> tuple[list[dict], bool]:
+    """Every page of a list, and whether it stopped at MAX_PAGES with more left (the result is cut off)."""
     out: dict[str, dict] = {}
     for page in range(1, MAX_PAGES + 1):
         rows = await _get_page(q, page, PER_PAGE, **filters)
         new = {r["id"]: r for r in rows if r["id"] not in out}
         out.update(new)
         if len(rows) < PER_PAGE or not new:
-            break
-    else:
-        logging.getLogger("dashboard").warning("list %r %s: stopped after %d pages", q, filters, MAX_PAGES)
-    return list(out.values())
+            return list(out.values()), False
+    logging.getLogger("dashboard").warning("list %r %s: stopped after %d pages", q, filters, MAX_PAGES)
+    return list(out.values()), True
 
 
 async def zones() -> list[dict]:
@@ -239,6 +243,33 @@ async def search(plot_number: str, zone_id: str | None = None) -> list[dict]:
     of 500 used to drop السادات "C10" and report it as not found.
     """
     return await _all_pages(plot_number, **({"zone_id": zone_id} if zone_id else {}))
+
+
+_ZONE_CITY = re.compile(r"\(([^()]*)\)\s*$")  # zone labels are "region (city)"
+
+
+SHORT_NUMBER = 3  # a number this short matches thousands of plots in a global search: go to the city's zones first
+
+
+async def search_in_city(plot_number: str, city: str) -> list[dict]:
+    """search(), but a short number (q=1 matches >10000 plots across every city) gets cut off at MAX_PAGES and can
+    miss the very plot we want (2026-12-15: 248 old rows, numbers of 1-3 digits). Those read the city's zones one by
+    one instead, each a small list; a longer number does so only when its global search was cut off.
+    Rows of other cities are left out in that case; a city with no known zone, or none of its zones holding the
+    number, keeps the global search."""
+    key = normalize(city or "")
+    city_zones = [z for z in await zones() if (m := _ZONE_CITY.search(z["label"])) and normalize(m[1]) == key] \
+        if key else []
+    if not (city_zones and len(plot_number.strip()) <= SHORT_NUMBER):
+        rows, cut = await _all_pages_info(plot_number)
+        if not (cut and city_zones):
+            return rows
+    merged: dict[str, dict] = {}
+    for z in city_zones:
+        merged.update({r["id"]: r for r in await search(plot_number, zone_id=z["id"])})
+    if not merged and len(plot_number.strip()) <= SHORT_NUMBER:  # nothing in the city's zones: the global search,
+        return await search(plot_number)                          # in case a plot has no zone
+    return list(merged.values())
 
 
 async def reserved_on(day: str) -> list[dict]:

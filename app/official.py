@@ -122,7 +122,7 @@ async def check_rows(source, rows) -> list[dict]:
                 continue
             plot = to_plot(row, zone, sectors)
             key = _index_key(plot['city'], plot['plot'])
-            candidates = [c for c in await dashboard.search(plot['plot'])
+            candidates = [c for c in await dashboard.search_in_city(plot['plot'], plot['city'])
                           if _index_key(c['city'], c['plot']) == key]
             _, pair = _match_pair(row, plot, candidates)
             if pair and _action(pair) == 'release':
