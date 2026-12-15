@@ -46,6 +46,7 @@
   .sums { display:grid; gap:4px; margin:-4px 0 14px; color:var(--muted); font-size:13px; }
   .sums b { color:var(--text); }
   .sub { display:block; color:var(--muted); font-size:12px; }
+  .backed { display:block; color:var(--muted); font-size:12px; line-height:1.5; }
 </style>
 </head>
 <body>
@@ -82,6 +83,9 @@
 <script src="/static/shell.js"></script>
 <script>
 let officialData = null;
+const SOURCE_NAMES = {telegram: "التليجرام", eltaiseer: "التيسير", rabie: "ربيع"};
+const backedNote = b => `<span class="backed">✅ اتحجزت ${esc(t12(b.posted_at))}<span class="sub">${esc((b.posted_at || "").slice(0, 10))}
+  · ${esc(String(b.sources || "").split(",").filter(Boolean).map(n => SOURCE_NAMES[n] || n).join(" + "))}</span>الرسمي متأخر</span>`;
 function renderOfficial(r) {
   officialData = r;
   $("officialTime").textContent = r ? "آخر فحص " + t12(r.checked_at) : "";
@@ -91,14 +95,17 @@ function renderOfficial(r) {
     <th>المربع</th><th>المساحة</th><th>آخر تغيير رسمي</th><th></th></tr></thead><tbody>
     ${r[action].map((p, i) => `<tr><td class="plot">${esc(p.plot)}</td><td>${esc(p.city)}</td><td class="wrap">${esc(p.region)}</td>
       <td class="wrap">${esc(p.square)}</td><td>${esc(p.area)}</td><td>${esc(t12(p.status_since))}<span class="sub">${esc((p.status_since || "").slice(0, 10))}</span></td>
-      <td><button data-official-action="${action}" data-index="${i}">${action === "reserve" ? "احجز في مدينتي" : "رجّعها متاحة"}</button></td></tr>`).join("")}
+      <td>${p.backed ? backedNote(p.backed)
+        : `<button data-official-action="${action}" data-index="${i}">${action === "reserve" ? "احجز في مدينتي" : "رجّعها متاحة"}</button>`}</td></tr>`).join("")}
     </tbody></table></div>`;
   $("officialResult").innerHTML = `<div class="cards">
     ${metric("اتربطت", r.matched)}${metric("مش متربطة", r.unmatched)}
-    ${metric("محجوزة رسمي ومتاحة عندنا", r.reserve.length)}${metric("متاحة رسمي ومحجوزة عندنا", r.release.length)}</div>
+    ${metric("محجوزة رسمي ومتاحة عندنا", r.reserve.length)}${metric("متاحة رسمي ومحجوزة عندنا", r.release.filter(p => !p.backed).length)}</div>
     ${r.reserve.length ? '<p><button class="primary" data-official-action="all">احجز الكل</button></p>' : ""}
     ${group("amber", "محجوزة رسمي ومتاحة عندنا", "", r.reserve, table("reserve"), true)}
-    ${group("red", "متاحة رسمي ومحجوزة عندنا", "", r.release, table("release"), true)}
+    ${group(r.release.every(p => p.backed) ? "gray" : "red", "متاحة رسمي ومحجوزة عندنا",
+      r.release.some(p => p.backed) ? "اللي جنبها ✅ اتحجزت بعد آخر تغيير في الموقع الرسمي، فالرسمي هو اللي متأخر: سيبها محجوزة." : "",
+      r.release, table("release"), true)}
     ${group("blue", "مش متربطة", "", r.aliases, `<div class="table-wrap"><table><thead><tr><th>المدينة</th><th>الحي / المنطقة</th>
       <th>المنطقة في مدينتي</th><th>القطع</th><th></th></tr></thead><tbody>
       ${r.aliases.map((a, i) => `<tr><td>${esc(a.city)}</td><td class="wrap">${esc(a.sector)}</td><td class="wrap">${esc(a.region)}</td>

@@ -21,12 +21,31 @@ def _save(result):
     db.set_setting('official_check', json.dumps(result, ensure_ascii=False))
 
 
+def backed(pair) -> dict | None:
+    """A reservation one of our sources reported after the official site's last change of that plot.
+
+    The official site lags (2026-12-15: 454B and 506B booked that day on Telegram and Rabie, still
+    'available' officially since 09-21), so such a release is not a real difference."""
+    since = (pair.get('status_since') or '').replace(' ', 'T')
+    rows = db.q("SELECT posted_at, COALESCE(NULLIF(sources, ''), source) AS sources FROM plots "
+                "WHERE dashboard_id = ? AND status = 'done' AND posted_at > ? ORDER BY posted_at DESC LIMIT 1",
+                (str(pair['dashboard_id']), since))
+    return rows[0] if rows else None
+
+
+def view(result: dict | None) -> dict | None:
+    """The stored result with each release marked as `backed` (computed fresh, never stored)."""
+    if not result or 'release' not in result:
+        return result
+    return {**result, 'release': [{**p, 'backed': backed(p)} for p in result['release']]}
+
+
 def summary() -> dict | None:
     result = last_result()
     if result is None:
         return None
     return dict(checked_at=result['checked_at'], reserve=len(result['reserve']),
-                release=len(result['release']), unmatched=result['unmatched'])
+                release=sum(1 for p in result['release'] if not backed(p)), unmatched=result['unmatched'])
 
 
 def alias_suggestions(unmatched: list[tuple[dict, list[dict]]]) -> list[dict]:
@@ -101,7 +120,8 @@ def _action(pair):
 
 def _notify_result(result):
     pairs = {f"{action}:{p['dashboard_id']}:{p['official_plot']}": p
-             for action in ('reserve', 'release') for p in result[action]}
+             for action in ('reserve', 'release') for p in result[action]
+             if action == 'reserve' or not backed(p)}
     new = db.new_today('official_notified', result['checked_at'][:10], pairs)
     if new:
         notify('official', f"مدينتي مختلفة عن الموقع الرسمي في {len(new)} قطعة",
@@ -144,6 +164,8 @@ async def fix(source, dashboard_id: str, action: str) -> dict:
         pair = next((p for p in (result or {}).get(action, []) if p['dashboard_id'] == dashboard_id), None)
         if pair is None:
             raise LookupError('مبقاش فيه اختلاف')
+        if action == 'release' and backed(pair):
+            raise LookupError('القطعة دي اتحجزت بعد آخر تغيير في الموقع الرسمي، الرسمي هو اللي متأخر')
         rows, _ = await source.current_snapshot(max_age=120)
         row = next((r for r in rows if str(r['pid']) == pair['official_plot']), None)
         current = await dashboard.get_plot(dashboard_id)

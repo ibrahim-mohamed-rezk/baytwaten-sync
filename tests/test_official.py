@@ -58,6 +58,31 @@ async def test_check_finds_both_directions():
     assert len(db.q("SELECT * FROM notifications WHERE kind='official'")) == 1
 
 
+async def test_release_backed_by_a_later_source_row():
+    # 454B / 506B (2026-12-15): booked on Telegram and Rabie, still 'available' officially since 09-21.
+    p = fake.PLOTS['7002']
+    r = dict(city=p['city'], sector='', block='b', plot=p['plot'], area=p['area'], features='', down_payment=None,
+             day_count=None, project_reserved=None, project_total=None)
+    old, _ = db.insert_event('telegram', 'backed-old', '2026-12-13T09:00:00', r, 'raw')
+    db.update_plot(old, status='done', dashboard_id='7002')
+    view = official.view(official.last_result())
+    assert view['release'][0]['backed'] is None and official.summary()['release'] == 1  # older than the official change
+    new, _ = db.insert_event('rabie', 'backed-new', '2026-12-14T12:00:00', dict(r, block='c'), 'raw')
+    db.update_plot(new, status='done', dashboard_id='7002')
+    backed = official.view(official.last_result())['release'][0]['backed']
+    assert backed['posted_at'] == '2026-12-14T12:00:00' and backed['sources'] == 'rabie'
+    assert official.summary()['release'] == 0
+    assert 'backed' not in official.last_result()['release'][0]  # never stored
+    try:
+        await official.fix(stub, '7002', 'release')
+        raise AssertionError('must refuse a backed release')
+    except LookupError:
+        pass
+    assert '7002' not in fake.POSTS
+    db.update_plot(new, status='rejected')
+    db.update_plot(old, status='rejected')
+
+
 async def test_fix_rechecks_fresh():
     await official.fix(stub, '9414', 'reserve')
     assert fake.POSTS == ['9414'] and stub.ages[-1] == 120
@@ -122,7 +147,7 @@ async def test_endpoints_guard_and_confirmation():
         assert (await client.post('/api/official/fix?dashboard_id=7002&action=release')).status_code == 400
         assert (await client.post('/api/official/fix?dashboard_id=7002&action=invalid')).status_code == 400
         assert fake.POSTS == posts
-        assert (await client.get('/api/official')).json() == official.last_result()
+        assert (await client.get('/api/official')).json() == official.view(official.last_result())
         assert main.state()['official'] == official.summary()
 
 

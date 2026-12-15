@@ -142,6 +142,9 @@ UI text is Egyptian Arabic, RTL.
     disagree. `dashboard.set_status()` = the same update-status POST as `reserve()`. A release needs `confirm=1`;
     `/api/official/fix-all` only reserves. `alias_suggestions()` proposes region aliases (none yet live).
   - Compare page section "🏛 مدينتي مقابل الموقع الرسمي"; the `/compare` badge adds both counts.
+  - The official site lags: a release whose madinty plot has a done row posted after the official `status_since`
+    is `backed` (`official.backed()`, computed on read by `view()`, never stored). The page shows "✅ اتحجزت … الرسمي متأخر"
+    instead of the button, `fix()` refuses it, and it is left out of the badge and notifications (454B/506B, 2026-12-15).
 - `app/db.py`: SQLite (`data.sqlite3`, overridable with `SYNC_DB_PATH`, which tests use). Tables: `plots`, `settings`, `region_aliases`, `log`,
   `source_refs`, `official_plots`, `official_zones`.
   - Plot statuses: pending | done | rejected | failed | duplicate.

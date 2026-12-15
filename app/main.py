@@ -864,7 +864,7 @@ async def compare(day: str | None = None):
 
 @app.get("/api/official")
 def official_result():
-    return official.last_result()
+    return official.view(official.last_result())
 
 
 @app.post("/api/official/check")
@@ -872,7 +872,7 @@ async def official_check():
     if not dashboard.is_configured():
         raise HTTPException(409, "لازم الربط مع الداشبورد يكون جاهز الأول")
     try:
-        return await _official_check()
+        return official.view(await _official_check())
     except HTTPException:
         raise
     except Exception as e:
