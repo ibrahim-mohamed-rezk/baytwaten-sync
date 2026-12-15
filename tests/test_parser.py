@@ -212,6 +212,18 @@ def test_match_region_inside_block():
     assert not match(tg, rows)[1]
 
 
+def test_match_region_with_block_code():
+    """Real القاهرة الجديدة rows (2026-12-15): madinty "الحى الرابع منطقة بيت وطن E" = 🏘 + the block's code (E)."""
+    rows = [{"id": i, "plot": "3", "city": "القاهرة الجديدة", "region": f"الحى الرابع منطقة بيت وطن {code}",
+             "neighborhood": "", "area": a, "status": "reserved"} for i, code, a in [("1456", "E", 623.1), ("1170", "Q", 623.1)]]
+    tg = {"city": "القاهرة الجديدة", "sector": "الحى الرابع منطقة بيت وطن", "block": "الحى الرابع - منطقة (E)",
+          "plot": "3", "area": 623.1}
+    pool, confident = match(tg, rows)
+    assert [c["id"] for c in pool] == ["1456"] and confident, pool
+    tg["block"] = "الحى الرابع - منطقة (N)"  # a letter neither region has: never confident
+    assert not match(tg, rows)[1]
+
+
 def test_match_ordinal_neighborhood():
     """Real أسيوط الجديدة rows (2026-11-10): block "المجاورة الرابعة" (a word, not a digit) and 🏘
     "الحى السادس مجاورة (4-5)"; madinty has "37-4" in "الحى السادس - المجاورة 4 - 5"."""

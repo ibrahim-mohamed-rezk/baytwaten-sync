@@ -729,6 +729,24 @@ async def test_rabie_rejects_broken_later_page():
                 assert 'secret' not in str(exc)
 
 
+async def test_failed_source_is_retried():
+    """At Windows sign-in the network may not be up yet: a source that failed to start is started again later."""
+    flaky, fine, off = FakeSource('retry-flaky', broken=True), FakeSource('retry-fine'), FakeSource('retry-off', broken=True)
+    registry = Sources([flaky, fine, off])
+    db.set_setting('source_off:retry-off', 1)
+    await registry.start_all()
+    assert not flaky.running and fine.running and registry.states()[0]['state'] == 'bad'
+    assert await registry.retry_failed() == ['retry-flaky']  # still down: tried, stays bad
+    flaky.broken = False
+    assert await registry.retry_failed() == ['retry-flaky'] and flaky.running
+    assert registry.states()[0]['state'] == 'ok' and not off.running
+    assert await registry.retry_failed() == []  # nothing down any more
+    await registry.stop_all()
+    flaky.running, flaky.broken = False, True
+    assert await registry.retry_failed() == []  # stopped on purpose: never restarted
+    db.set_setting('source_off:retry-off', 0)
+
+
 async def run():
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

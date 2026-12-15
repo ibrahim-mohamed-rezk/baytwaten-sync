@@ -468,4 +468,9 @@ def region_ok(region: str | None, plot: dict, region_alias: str | None = None) -
         wanted.add(_key(region_alias))
     wanted -= {""}
     own = [_key(p) for p in re.split(r"\s+[-–]\s+", region or "")]
-    return _key(region) in wanted or (len(own) > 1 and all(p in wanted for p in own))
+    if _key(region) in wanted or (len(own) > 1 and all(p in wanted for p in own)):
+        return True
+    # القاهرة الجديدة: madinty "الحى الرابع منطقة بيت وطن E" = 🏘 "الحى الرابع منطقة بيت وطن" + the block's own code
+    # "الحى الرابع - منطقة (E)". Only a code the block names; a different letter is a different region.
+    head, _, tail = _key(region).rpartition(" ")
+    return bool(head) and tail in block_codes(plot) and head in wanted

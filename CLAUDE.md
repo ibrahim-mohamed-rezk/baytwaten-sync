@@ -122,7 +122,10 @@ UI text is Egyptian Arabic, RTL.
     - `backfill_day(day)` re-reads one day's reservations (verify only). 12-10..12-12 all matched existing rows.
   - `__init__.py`: `TelegramSource(listener)` and `Sources([...])`. ▶/⏸ (`/api/listener/start|stop`) start/stop every
     enabled source; `listener_enabled` belongs to the registry now. Setting `source_off:<name>` turns one off.
-    `states()` gives ok / warn (stopped or late) / bad (error, or `last_ok_at` older than `STALE_AFTER`: Telegram 600 s,
+    `retry_failed()` (from `watch()`, every `RETRY_EVERY_MIN` = 2 min) starts again an enabled source that is down with an
+  error while running (log `source_retry`): at Windows sign-in the panel can start before the network is up, and on
+  2026-12-15 Telegram gave up after 5 tries and stayed stopped. A source stopped on purpose is never restarted.
+  `states()` gives ok / warn (stopped or late) / bad (error, or `last_ok_at` older than `STALE_AFTER`: Telegram 600 s,
     eltaiseer 300 s) / off. `watch()` notifies once when a source, or every source, goes bad while running.
   - API: `GET /api/sources`, `POST /api/sources/{name}/{on|off}`, `POST /api/sources/eltaiseer/backfill?day=`;
     `/api/state.sources` + `sources_running`. Page `/sources` (`app/static/sources.html`, "🛰 المصادر").
@@ -300,6 +303,8 @@ UI text is Egyptian Arabic, RTL.
     Before it, every same-area pair landed in review, and manual picks linked 32 messages to the other letter.
   - `region_ok()` is the one region check (match, candidates window, review note, alias). It also accepts a region whose own
     " - " parts each equal 🏘 or a block run: "منطقة عمرانى 2 جنوب طريق الواحات - الحي الثاني" = 🏘 + block's "الحى الثانى".
+  - A region of 🏘 (or a block run) plus a trailing code the block names matches too: القاهرة الجديدة "الحى الرابع منطقة
+    بيت وطن E" for 🏘 "الحى الرابع منطقة بيت وطن" + block "الحى الرابع - منطقة (E)" (~130 backfilled rows, 2026-12-15).
   - The region matches if it equals 🏘 or any run of whole " - " parts of the block (first part, whole block, last two…).
     أسوان: block "منطقة 350 فدان - جنوب الحى السياحى - منطقة (2)" holds the region "جنوب الحى السياحى - منطقة (٢)". Example: السادات 🏘
     "المحور المركزى" with block "المحور المركزى الثانى - منطقة D" matches the region "المحور المركزى الثانى".

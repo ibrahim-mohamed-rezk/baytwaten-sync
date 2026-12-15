@@ -1,9 +1,12 @@
 """Source adapters and shared lifecycle and health reporting."""
 import asyncio
+import logging
 
 from .. import db
 from ..notify import notify
 from .eltaiseer import _age
+
+RETRY_EVERY_MIN = 2  # a source that failed to start is tried again this often (minutes)
 
 
 class TelegramSource:
@@ -129,7 +132,33 @@ class Sources:
                    throttle='source:all', every=600)
         self._bad, self._all_bad = bad, all_bad
 
+    async def retry_failed(self) -> list[str]:
+        """Start again every enabled source that is down with an error while we're running. At Windows sign-in the
+        panel can start before the network is up: Telegram gave up after 5 tries and stayed stopped (2026-12-15)."""
+        retried = []
+        for item in self.items:
+            health = item.health()
+            if (not self.running or not self.enabled(item.name) or health['running']
+                    or not (self._errors.get(item.name) or health['error'])):
+                continue
+            retried.append(item.name)
+            try:
+                async with self._lock:
+                    if self.running:
+                        await self._start(item)
+                db.log('source_retry', detail=f'{item.name}: ok')
+            except Exception as exc:
+                db.log('source_retry', detail=f'{item.name}: {exc}'[:300])
+        return retried
+
     async def watch(self):
+        n = 0
         while True:
             self.check_health()
+            if n % RETRY_EVERY_MIN == 0:
+                try:
+                    await self.retry_failed()
+                except Exception:
+                    logging.getLogger('sources').exception('retry failed')
+            n += 1
             await asyncio.sleep(60)
