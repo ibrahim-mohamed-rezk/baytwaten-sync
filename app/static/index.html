@@ -2,6 +2,11 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
+<script>
+(() => { let theme; try { theme = localStorage.getItem("theme"); } catch {}
+  document.documentElement.dataset.theme = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>الحجوزات – بيت الوطن</title>
 <link rel="stylesheet" href="/static/shell.css">
@@ -16,10 +21,10 @@
   .alert { display:none; }
   .toolbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
   .day-picker { display:flex; gap:4px; align-items:center; }
-  .day-picker button.active { background:var(--text); color:#fff; border-color:var(--text); }
+  .day-picker button.active { background:var(--active-bg); color:#fff; border-color:var(--active-bg); }
   input[type=search] { min-width:240px; }
   tr.new { animation: flash 3s ease-out; }
-  @keyframes flash { from { background:#e0e7ff; } to { background:transparent; } }
+  @keyframes flash { from { background:var(--blue-bg); } to { background:transparent; } }
   .plotno { font-weight:700; font-size:15px; cursor:copy; }
   th[data-sort] { cursor:pointer; user-select:none; }
   th[data-sort]:hover { color:var(--text); background:var(--soft); }
@@ -30,24 +35,24 @@
   .note { margin-top:4px; color:var(--muted); font-size:12px; white-space:normal; max-width:280px; }
   .actions { display:flex; gap:6px; align-items:center; }
   #missingBox button { margin-inline-start:8px; }
-  .gap-chip { display:inline-flex; align-items:center; gap:2px; background:#fff; border:1px solid #fcd34d; border-radius:999px;
+  .gap-chip { display:inline-flex; align-items:center; gap:2px; background:var(--card); border:1px solid var(--warn-chip-line); border-radius:999px;
               padding:0 4px 0 10px; margin-inline-start:4px; font-weight:700; }
-  .gap-chip button { margin:0 !important; border:none; background:transparent; color:#92400e; padding:0 6px; font-size:14px; }
-  .gap-chip button:hover { background:#fef3c7; }
+  .gap-chip button { margin:0 !important; border:none; background:transparent; color:var(--warn-deep); padding:0 6px; font-size:14px; }
+  .gap-chip button:hover { background:var(--warn-pill); }
   #unparsedBox summary { cursor:pointer; }
   .raw-head { display:flex; align-items:center; gap:10px; margin-top:10px; color:var(--text); }
   .raw-head + pre.raw { margin-top:6px; }
   a.tg-btn { background:#229ed9; color:#fff; text-decoration:none; padding:4px 12px; border-radius:999px; font-size:13px; }
   a.tg-btn:hover { filter:brightness(.95); }
-  .x-btn { margin-inline-start:auto; border:none; background:transparent; color:#991b1b; font-size:16px; padding:2px 8px; }
-  .x-btn:hover { background:#fee2e2; }
+  .x-btn { margin-inline-start:auto; border:none; background:transparent; color:var(--err-text); font-size:16px; padding:2px 8px; }
+  .x-btn:hover { background:var(--err-pill); }
   a.all-unparsed { display:inline-block; margin-top:10px; }
-  pre.raw { white-space:pre-wrap; background:#fff; border:1px solid var(--line); border-radius:8px; padding:8px 10px;
+  pre.raw { white-space:pre-wrap; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 10px;
             margin:8px 0 0; font:13px/1.5 "Segoe UI", Tahoma, sans-serif; color:var(--text); }
-  .modal { position:fixed; inset:0; background:#1d243366; display:flex; align-items:center; justify-content:center;
+  .modal { position:fixed; inset:0; background:var(--overlay); display:flex; align-items:center; justify-content:center;
            z-index:10; padding:16px; }
   .modal .box { background:var(--card); border-radius:14px; padding:20px 22px; width:min(420px, 100%);
-                box-shadow:0 10px 40px #0003; }
+                box-shadow:var(--modal-shadow); }
   .modal h2 { font-size:17px; margin:0 0 6px; }
   .modal p { color:var(--muted); font-size:14px; margin:0 0 14px; }
   .bar { height:12px; background:var(--soft); border-radius:999px; overflow:hidden; }
@@ -62,12 +67,56 @@
   .pick-search { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
   #pickId { width:100px; }
   .pick-list { overflow:auto; border:1px solid var(--line); border-radius:10px; }
-  .pick-list tr.fits { background:#f0fdf4; }
+  .pick-list tr.fits { background:var(--ok-bg); }
   .pick-list tr.other-city { opacity:.55; }
   .pick-list td.yes { color:var(--green); font-weight:600; }
   .pick-list td.no { color:var(--red); }
   .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; background:var(--soft); }
-  .pill.reserved { background:#fee2e2; color:#991b1b; } .pill.available { background:#dcfce7; color:#166534; }
+  .pill.reserved { background:var(--err-pill); color:var(--err-text); } .pill.available { background:var(--ok-pill); color:var(--ok-text); }
+  .charts { padding:14px; margin-bottom:14px; }
+  .chart-grid { display:grid; grid-template-columns:1fr 1fr; gap:24px; }
+  .chart-grid.single { grid-template-columns:1fr; }
+  .chart { position:relative; min-width:0; }
+  .chart h2 { font-size:14px; margin:0 0 8px; }
+  .chart svg { display:block; width:100%; height:auto; direction:ltr; overflow:visible; }
+  .chart text { fill:var(--muted); font:11px "Segoe UI", Tahoma, sans-serif; }
+  .chart .grid { stroke:var(--line); stroke-width:1; }
+  .chart .hit { fill:transparent; cursor:help; }
+  .chart .hit:focus { outline:none; stroke:var(--muted); }
+  .chart-tip { position:absolute; z-index:4; pointer-events:none; max-width:min(280px, 100%); padding:8px 10px;
+    background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:8px; box-shadow:var(--shadow); font-size:12px; }
+  #archiveBtn.active { background:var(--blue-bg); color:var(--blue-text); border-color:var(--blue); }
+  #archiveNote { margin:0 0 12px; }
+  .bulk-bar { position:sticky; top:calc(var(--shell-height, 68px) + 8px); z-index:4; display:flex; gap:8px; align-items:center; flex-wrap:wrap;
+    padding:10px; margin-bottom:10px; background:var(--card); border:1px solid var(--blue); border-radius:10px; box-shadow:var(--shadow); }
+  .select-col { width:42px; }
+  input[type=checkbox] { accent-color:var(--blue); width:18px; height:18px; cursor:pointer; vertical-align:middle; }
+  #mobileSelect { display:none; }
+  @media (max-width:900px) { .chart-grid { grid-template-columns:1fr; } }
+  @media (max-width:700px) {
+    .toolbar > * { max-width:100%; }
+    .toolbar > .tabs, .toolbar > .day-picker, .toolbar > button, .toolbar > input[type=search] { width:100%; }
+    .toolbar > input[type=search], .pick-search input[type=search] { min-width:0; }
+    .day-picker { flex-wrap:wrap; }
+    .actions { flex-wrap:wrap; }
+    #mobileSelect { display:block; margin-bottom:10px; }
+    #plotsTable, #rows { display:block; }
+    #plotsTable thead { display:none; }
+    #plotsTable tr { display:block; margin:10px; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+    #plotsTable td { display:flex; align-items:flex-start; gap:10px; width:auto; min-width:0; max-width:none;
+      white-space:normal; overflow-wrap:anywhere; padding:8px 10px; }
+    #plotsTable td::before { content:attr(data-label); color:var(--muted); font-size:12px; flex:0 0 100px; font-weight:400; }
+    #plotsTable td > * { min-width:0; }
+    #plotsTable td .actions { flex:1; }
+    #plotsTable td .note { max-width:none; }
+    #plotsTable td[data-label="الحالة"] { flex-wrap:wrap; }
+    #plotsTable td[data-label="الحالة"] .note { flex-basis:100%; }
+    .modal { padding:10px; }
+    .modal .box { padding:14px; max-height:90vh; overflow:auto; min-width:0; }
+    .pick-list { min-height:0; flex:1 1 auto; }
+    .pick-search input[type=search] { width:100%; }
+    #pickId { width:100%; }
+  }
 </style>
 </head>
 <body>
@@ -88,6 +137,14 @@
   <div id="dashBox" class="alert">الربط مع الداشبورد لسه مش جاهز. لحد ما يجهز: اضغط على رقم القطعة عشان تنسخه، حدّثها في الداشبورد، وبعدين اضغط "تم يدوي".</div>
 
   <div class="stats" id="stats"></div>
+  <section class="card charts" aria-label="إحصائيات الحجوزات">
+    <div class="chart-grid" id="chartGrid">
+      <div class="chart" id="hourChart"><h2>الحجوزات بالساعة</h2><div id="hourSvg"></div></div>
+      <div class="chart" id="daysChart"><h2>آخر 7 أيام</h2><div id="daysSvg"></div></div>
+    </div>
+    <p class="muted">الإحصائيات من كل الحجوزات، ماعدا المكرر والمرفوض.</p>
+    <p class="muted" id="chartError" role="status" hidden></p>
+  </section>
 
   <div class="toolbar">
     <div class="tabs" id="tabs"></div>
@@ -102,10 +159,18 @@
     <span style="flex:1"></span>
     <button id="verifyAll" title="بيشوف بس، مش بيغيّر حاجة في الداشبورد">🔄 راجع مع الداشبورد</button>
     <button class="ok" id="approveAll">✅ حدّث كل المنتظر</button>
+    <button id="archiveBtn" hidden aria-pressed="false"></button>
   </div>
-
+  <p id="archiveNote" class="muted" hidden>دي صفوف من أيام قديمة اتسجلت بعدين؛ بتتراجع بس مع الداشبورد من غير حجز تلقائي.</p>
+  <label id="mobileSelect"><input type="checkbox" id="selectShownMobile"> اختار كل الظاهر</label>
+  <div id="bulkBar" class="bulk-bar" hidden role="region" aria-label="إجراءات المختارين">
+    <b id="selectedCount" aria-live="polite"></b>
+    <button data-bulk="mark-done">تم يدوي</button><button data-bulk="reject" class="danger">رفض</button>
+    <button data-bulk="verify">🔄 راجع مع الداشبورد</button><button data-bulk="reset">رجّعهم منتظر</button>
+    <button id="clearSelection">الغي الاختيار</button>
+  </div>
   <div class="table-wrap">
-    <table>
+    <table id="plotsTable">
       <thead><tr id="heads"></tr></thead>
       <tbody id="rows"></tbody>
     </table>
@@ -153,7 +218,148 @@
 const TABS = [["pending","منتظر"],["failed","محتاج مراجعة"],["done","اتحدّث"],["duplicate","مكرر"],["rejected","مرفوض"],["","الكل"]];
 let tab = "pending", state = null, seen = new Set(), firstLoad = true;
 let day = null, dayCounts = {};  // day: "YYYY-MM-DD", "" = every day, null = today (follows midnight)
+let archive = param("archive") === "only" ? "only" : "hide", rowsRequest = 0;
+const selected = new Set();
+const BULK_STATUS = { "mark-done":["pending", "failed"], reject:["pending", "failed"],
+  reset:["done", "rejected", "failed", "duplicate"], verify:["pending"] };
+let bulkBusy = false;
 const currentDay = () => day ?? state?.today ?? "";
+
+function eligible(action) {
+  return lastRows.filter(r => selected.has(r.id) && BULK_STATUS[action].includes(r.status));
+}
+function renderSelection() {
+  $("bulkBar").hidden = selected.size === 0;
+  $("selectedCount").textContent = `${selected.size} مختارين`;
+  document.querySelectorAll("[data-bulk]").forEach(b => {
+    const n = eligible(b.dataset.bulk).length;
+    b.hidden = !n;
+    b.disabled = bulkBusy || (b.dataset.bulk === "verify" && !state?.dashboard_configured);
+    b.title = `ينفع لـ${n} من المختارين`;
+  });
+  for (const id of ["selectShown", "selectShownMobile"]) {
+    const b = $(id); if (!b) continue;
+    b.checked = lastRows.length > 0 && selected.size === lastRows.length;
+    b.indeterminate = selected.size > 0 && !b.checked;
+    b.disabled = !lastRows.length;
+  }
+  $("rows").querySelectorAll("[data-select]").forEach(b => { b.checked = selected.has(+b.dataset.select); });
+}
+function selectShown(checked) {
+  lastRows.forEach(r => checked ? selected.add(r.id) : selected.delete(r.id));
+  renderSelection();
+}
+$("heads").addEventListener("change", e => { if (e.target.id === "selectShown") selectShown(e.target.checked); });
+$("selectShownMobile").onchange = e => selectShown(e.target.checked);
+$("rows").addEventListener("change", e => {
+  if (!e.target.matches("[data-select]")) return;
+  const id = +e.target.dataset.select;
+  e.target.checked ? selected.add(id) : selected.delete(id);
+  renderSelection();
+});
+$("clearSelection").onclick = () => { selected.clear(); renderSelection(); };
+$("bulkBar").addEventListener("click", async e => {
+  const b = e.target.closest("[data-bulk]"); if (!b || bulkBusy) return;
+  const action = b.dataset.bulk, ids = eligible(action).map(r => r.id), n = ids.length;
+  if (!n) return;
+  const descriptions = {
+    "mark-done": 'هيتعلّموا "اتحدّث" في اللوحة بس، من غير تغيير في الداشبورد.',
+    reject: 'هيتعلّموا "مرفوض" في اللوحة، من غير تغيير في الداشبورد.',
+    verify: 'هيتبعتوا للمراجعة: اللي محجوزة ومطابقة في الداشبورد هتتعلّم "اتحدّث". مش هيحجز أي قطعة هناك. المراجعة الجماعية بتقبل المنتظر بس.',
+    reset: 'هيرجعوا "منتظر" في اللوحة. مش هيتلغي أي حجز في الداشبورد.'
+  };
+  if (!await askConfirm(b.textContent, `${n} صف من ${selected.size} مختارين: ${descriptions[action]}`, `أيوه، نفّذ على ${n}`)) return;
+  bulkBusy = true; renderSelection();
+  try {
+    // The endpoint accepts at most 1000 ids; submit larger selections in bounded chunks.
+    let total = 0;
+    for (let i = 0; i < ids.length; i += 1000) {
+      const result = await api("/api/plots/bulk", "POST", { ids:ids.slice(i, i + 1000), action });
+      total += action === "verify" ? result.queued : result.changed;
+      ids.slice(i, i + 1000).forEach(id => selected.delete(id));
+    }
+    toast(action === "verify" ? `اتبعت ${total} للمراجعة` : `اتغيّر ${total}`);
+    selected.clear();
+  } catch (err) { toast("⚠️ " + err.message); }
+  finally { bulkBusy = false; renderSelection(); await refresh(); }
+});
+$("archiveBtn").onclick = () => {
+  archive = archive === "only" ? "hide" : "only";
+  setParam("archive", archive, "hide"); firstLoad = true;
+  loadRows().catch(err => toast("⚠️ " + err.message, false));
+};
+
+// Stats are independent of the archive/status filters: the endpoint covers all non-rejected, unique reservations.
+let statsKey = null, statsAttempt = 0, statsRequest = 0;
+const hourLabel = h => `${h % 12 || 12} ${h < 12 ? "ص" : "م"}`;
+function drawChart(target, values, labels, tips, summary, highlight = -1) {
+  const host = $(target), width = host.clientWidth || 300, top = 24, baseline = 154;
+  host._chartArgs = [target, values, labels, tips, summary, highlight];
+  host._chartWidth = width;
+  const step = Math.min(30, (width - 28) / values.length), barWidth = step - 2;
+  const left = (width - step * values.length) / 2, right = left;
+  const max = Math.max(0, ...values), scale = (baseline - top) / (max || 1), maxIndex = max ? values.indexOf(max) : -1;
+  let svg = `<svg viewBox="0 0 ${width} 184" role="img" aria-label="${esc(summary)}">`;
+  for (let i = 0; i <= 2; i++) {
+    const y = top + (baseline - top) * i / 2;
+    svg += `<line class="grid" x1="${left}" y1="${y}" x2="${width-right}" y2="${y}"/>`;
+  }
+  values.forEach((v, i) => {
+    const x = left + i * step + 1, y = baseline - v * scale, radius = Math.min(4, barWidth / 2, (baseline - y) / 2);
+    if (v) svg += `<path fill="var(${i === highlight ? "--series-strong" : "--series"})" d="M${x},${baseline} V${y+radius} Q${x},${y} ${x+radius},${y} H${x+barWidth-radius} Q${x+barWidth},${y} ${x+barWidth},${y+radius} V${baseline} Z"/>`;
+    if (i === maxIndex) svg += `<text x="${x+barWidth/2}" y="${y-6}" text-anchor="middle">${v}</text>`;
+    if (labels[i]) svg += `<text x="${x+barWidth/2}" y="176" text-anchor="middle">${esc(labels[i])}</text>`;
+    svg += `<rect class="hit" data-index="${i}" tabindex="0" aria-label="${esc(tips[i])}" x="${left+i*step}" y="0" width="${step}" height="${baseline}"/>`;
+  });
+  host.innerHTML = svg + '</svg><div class="chart-tip" role="tooltip" hidden></div>';
+  const tooltip = host.querySelector('.chart-tip'), chart = host.closest('.chart');
+  function show(hit) {
+    tooltip.textContent = tips[+hit.dataset.index]; tooltip.hidden = false;
+    const box = chart.getBoundingClientRect(), cell = hit.getBoundingClientRect();
+    const x = cell.left - box.left + cell.width / 2;
+    tooltip.style.left = Math.max(0, Math.min(x - tooltip.offsetWidth/2, box.width - tooltip.offsetWidth)) + 'px';
+    tooltip.style.top = Math.max(0, cell.top - box.top) + 'px';
+  }
+  host.querySelectorAll('.hit').forEach(hit => {
+    hit.onpointerenter = () => show(hit); hit.onfocus = () => show(hit);
+    hit.onpointerleave = hit.onblur = () => { tooltip.hidden = true; };
+    hit.onkeydown = e => { if (e.key === 'Escape') tooltip.hidden = true; };
+  });
+}
+const chartResize = new ResizeObserver(entries => entries.forEach(({target}) => {
+  if (target.clientWidth && target._chartArgs && target.clientWidth !== target._chartWidth) drawChart(...target._chartArgs);
+}));
+chartResize.observe($("hourSvg")); chartResize.observe($("daysSvg"));
+async function loadCharts() {
+  const d = currentDay(), end = d || state?.today;
+  if (!end) return;
+  const key = `${end}|${!!d}`;
+  if (statsKey === key && Date.now() - statsAttempt < 60000) return;
+  const changed = statsKey !== key;
+  statsKey = key; statsAttempt = Date.now();
+  const request = ++statsRequest;
+  $("hourChart").hidden = !d;
+  $("chartGrid").classList.toggle("single", !d);
+  if (changed) { $("hourSvg").textContent = $("daysSvg").textContent = "بيحمّل…"; }
+  try {
+    const data = await api('/api/stats?' + new URLSearchParams({day:end, days:7}));
+    if (request !== statsRequest) return;
+    $("chartError").hidden = true;
+    if (d) {
+      const labels = data.hours.map((_, h) => h % 3 === 0 ? hourLabel(h) : '');
+      const tips = data.hours.map((v, h) => `${hourLabel(h)} – ${hourLabel((h+1)%24)}: ${v} حجز`);
+      drawChart('hourSvg', data.hours, labels, tips, `حجوزات ${d} بالساعة: ${tips.join('، ')}`);
+    }
+    const tips = data.days.map(r => `${r.day.slice(8,10)}/${r.day.slice(5,7)}: ${r.total} حجز (${r.done} اتحدّث، ${r.pending} منتظر، ${r.failed} محتاج مراجعة)`);
+    drawChart('daysSvg', data.days.map(r => r.total), data.days.map(r => r.day.slice(5).replace('-', '/')),
+      tips, `آخر 7 أيام: ${tips.join('، ')}`, data.days.findIndex(r => r.day === d));
+  } catch (err) {
+    if (request !== statsRequest) return;
+    $("chartError").hidden = false;
+    $("chartError").textContent = '⚠️ مش قادر أجيب الإحصائيات: ' + err.message;
+    if (changed) { $("hourSvg").textContent = $("daysSvg").textContent = 'الإحصائيات مش متاحة دلوقتي'; }
+  }
+}
 
 function renderTabs() {
   const c = dayCounts;
@@ -189,11 +395,12 @@ function renderState(s) {
   }
   $("dashBox").style.display = state.dashboard_configured ? "none" : "block";
   $("approveAll").disabled = !state.dashboard_configured || !state.counts.pending;
+  $("approveAll").hidden = archive === "only";
   if (!$("verifyAll")._busy) $("verifyAll").disabled = !state.dashboard_configured;
 }
 
 function renderStats() {
-  const c = dayCounts, total = Object.values(c).reduce((a, b) => a + b, 0), d = currentDay(), L = state?.listener || {};
+  const c = dayCounts, total = TABS.reduce((n, [k]) => n + (k ? c[k] || 0 : 0), 0), d = currentDay(), L = state?.listener || {};
   const label = !d ? "كل الحجوزات" : d === state?.today ? "حجوزات النهارده" : `حجوزات ${d}`;
   $("stats").innerHTML = [["blue", total, label], ["amber", c.pending || 0, "منتظر"],
     ["green", c.done || 0, "اتحدّث"], [c.failed ? "red" : "gray", c.failed || 0, "محتاج مراجعة"],
@@ -217,6 +424,7 @@ function setDay(d) {  // d: "YYYY-MM-DD" or "" for every day
   const u = new URL(location.href);
   if (day === null) u.searchParams.delete("day"); else u.searchParams.set("day", day || "all");
   history.replaceState(null, "", u);
+  loadCharts();
   loadRows();
 }
 
@@ -248,7 +456,7 @@ let sort = COLS.some(c => c[0] === urlSort.get("sort")) ? urlSort.get("sort") : 
 let sortDir = urlSort.get("dir") === "asc" ? "asc" : "desc";
 
 function renderHeads() {
-  $("heads").innerHTML = COLS.map(([k, label]) => `<th data-sort="${k}" class="${k === sort ? "sorted" : ""}"
+  $("heads").innerHTML = '<th class="select-col"><input type="checkbox" id="selectShown" aria-label="اختار كل الظاهر"></th>' + COLS.map(([k, label]) => `<th data-sort="${k}" class="${k === sort ? "sorted" : ""}"
     title="رتّب بـ${label}">${label}<i>${k === sort ? (sortDir === "asc" ? "▲" : "▼") : "⇅"}</i></th>`).join("") + "<th></th>";
 }
 $("heads").addEventListener("click", e => {
@@ -279,18 +487,29 @@ const when = iso => !iso ? "" : iso.slice(0, 10) === currentDay() ? esc(t12(iso)
   : `${esc(t12(iso))}<span class="sub">${esc(iso.slice(0, 10))}</span>`;
 
 async function loadRows() {
+  const request = ++rowsRequest;
   const p = new URLSearchParams();
+  p.set("archive", archive);
   if (tab) p.set("status", tab);
   const d = currentDay();
   if (d) p.set("day", d);
   if ($("search").value.trim()) p.set("search", $("search").value.trim());
-  const [rows, counts] = await Promise.all([api("/api/plots?" + p), api("/api/plots/counts?day=" + d)]);
+  const [rows, counts] = await Promise.all([api("/api/plots?" + p), api("/api/plots/counts?" + new URLSearchParams({day:d, archive}))]);
+  if (request !== rowsRequest) return;
   dayCounts = counts;
+  $("archiveBtn").hidden = !counts.archived && archive !== "only";
+  $("archiveBtn").textContent = `🗄 الأرشيف القديم (${counts.archived || 0})`;
+  $("archiveBtn").classList.toggle("active", archive === "only");
+  $("archiveBtn").setAttribute("aria-pressed", archive === "only");
+  $("archiveNote").hidden = archive !== "only";
+  $("approveAll").hidden = archive === "only";
   renderDayPicker(); renderStats(); renderTabs();
   $("empty").hidden = rows.length > 0;
-  const canApprove = state?.dashboard_configured;
+  const canApprove = state?.dashboard_configured && archive !== "only";
   renderHeads();
   lastRows = rows;
+  const shownIds = new Set(rows.map(r => r.id));
+  for (const id of selected) if (!shownIds.has(id)) selected.delete(id);
   $("rows").innerHTML = sortRows(rows).map(r => {
     const isNew = !firstLoad && !seen.has(r.id);
     seen.add(r.id);
@@ -315,6 +534,7 @@ async function loadRows() {
     if (tg) act.push(`<a class="tg-btn" href="${tg}" title="افتح رسالة القطعة دي في برنامج التليجرام">✈️ تليجرام</a>`);
     if (state?.dashboard_url) act.push(`<a class="link" target="_blank" href="${state.dashboard_url}?q=${encodeURIComponent(r.plot)}&per_page=500">افتح ↗</a>`);
     return `<tr data-id="${r.id}" class="${isNew ? "new" : ""}">
+      <td data-label="اختيار"><input type="checkbox" data-select="${r.id}" aria-label="اختار القطعة ${esc(r.plot)}" ${selected.has(r.id) ? "checked" : ""}></td>
       <td>${when(r.posted_at)}</td><td class="muted">${r.msg_id < 0 ? "—" : esc(r.msg_id)}</td><td>${esc(r.day_count)}</td>
       <td>${esc(r.city)}</td><td class="wrap">${esc(r.sector)}</td><td class="wrap">${esc(r.block)}</td>
       <td class="plotno" title="اضغط للنسخ">${esc(r.plot)}</td>
@@ -323,10 +543,15 @@ async function loadRows() {
       <td>${r.status === "done" ? when(r.done_at) : ""}</td>
       <td><div class="actions">${act.join("")}</div></td></tr>`;
   }).join("");
+  $("rows").querySelectorAll("tr").forEach(tr => {
+    [...tr.cells].slice(1).forEach((td, i) => { td.dataset.label = COLS[i]?.[1] || "الإجراءات"; });
+  });
+  renderSelection();
   firstLoad = false;
 }
 
 $("rows").addEventListener("click", async e => {
+  if (e.target.closest("[data-select]")) { e.stopPropagation(); return; }
   const tr = e.target.closest("tr"); if (!tr) return;
   if (e.target.classList.contains("plotno")) {
     navigator.clipboard.writeText(e.target.textContent).then(() => toast("اتنسخ رقم القطعة " + e.target.textContent));
@@ -534,7 +759,7 @@ $("todayBtn").onclick = () => setDay(state.today);
 $("allDays").onclick = () => setDay("");
 $("day").onchange = () => setDay($("day").value);
 
-Shell.onState(async s => { renderState(s); await loadRows(); });
+Shell.onState(async s => { renderState(s); loadCharts(); await loadRows(); });
 async function refresh() {
   try { await Shell.refresh(); } catch (e) { $("errorBox").style.display = "block"; $("errorBox").textContent = "⚠️ السيرفر مش شغال؟ " + e.message; }
 }

@@ -2,6 +2,11 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
+<script>
+(() => { let theme; try { theme = localStorage.getItem("theme"); } catch {}
+  document.documentElement.dataset.theme = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>المصادر – بيت الوطن</title>
 <link rel="stylesheet" href="/static/shell.css">

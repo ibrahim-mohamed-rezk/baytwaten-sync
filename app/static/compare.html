@@ -2,6 +2,11 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
+<script>
+(() => { let theme; try { theme = localStorage.getItem("theme"); } catch {}
+  document.documentElement.dataset.theme = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>مقارنة مع مدينتي</title>
 <link rel="stylesheet" href="/static/shell.css">
@@ -18,8 +23,8 @@
   .verdict .big { font-size:24px; line-height:1; }
   .verdict h2 { font-size:16px; margin:0 0 4px; }
   .verdict p { margin:0; color:var(--muted); }
-  .verdict.good { background:#f0fdf4; border-color:#bbf7d0; }
-  .verdict.bad { background:#fef2f2; border-color:#fecaca; }
+  .verdict.good { background:var(--ok-bg); border-color:var(--ok-line); }
+  .verdict.bad { background:var(--err-bg); border-color:var(--err-line); }
   .group { margin-bottom:14px; overflow:hidden; }
   .group > summary { list-style:none; cursor:pointer; padding:12px 16px; display:flex; gap:10px; align-items:center;
                      border-inline-start:4px solid var(--line); }
@@ -29,11 +34,12 @@
   .group h3 { font-size:15px; margin:0; }
   .group .why { color:var(--muted); font-size:13px; margin:2px 0 0; font-weight:normal; }
   .group .count { background:var(--soft); border-radius:999px; padding:2px 10px; font-weight:700; }
-  .group.red > summary { border-inline-start-color:var(--red); } .group.red .count { background:#fee2e2; color:#991b1b; }
-  .group.amber > summary { border-inline-start-color:var(--amber); } .group.amber .count { background:#fef3c7; color:#92400e; }
-  .group.blue > summary { border-inline-start-color:var(--blue); } .group.blue .count { background:#e0e7ff; color:#3730a3; }
+  .group.red > summary { border-inline-start-color:var(--red); } .group.red .count { background:var(--err-pill); color:var(--err-text); }
+  .group.amber > summary { border-inline-start-color:var(--amber); } .group.amber .count { background:var(--warn-pill); color:var(--warn-deep); }
+  .group.blue > summary { border-inline-start-color:var(--blue); } .group.blue .count { background:var(--blue-bg); color:var(--blue-text); }
   .group.gray > summary { border-inline-start-color:var(--gray); }
   .group table { border-top:1px solid var(--line); }
+  .group .table-wrap { border:none; border-radius:0; box-shadow:none; }
   .group th { position:static; }
   .plot { font-weight:700; font-size:15px; }
   .loading { padding:40px; text-align:center; color:var(--muted); }
@@ -81,7 +87,7 @@ function renderOfficial(r) {
   $("officialTime").textContent = r ? "آخر فحص " + t12(r.checked_at) : "";
   if (!r) { $("officialResult").innerHTML = ""; return; }
   const metric = (label, n) => `<div class="card metric blue"><span>${label} ${n}</span></div>`;
-  const table = action => `<div style="overflow:auto"><table><thead><tr><th>رقم القطعة</th><th>المدينة</th><th>المنطقة</th>
+  const table = action => `<div class="table-wrap"><table><thead><tr><th>رقم القطعة</th><th>المدينة</th><th>المنطقة</th>
     <th>المربع</th><th>المساحة</th><th>آخر تغيير رسمي</th><th></th></tr></thead><tbody>
     ${r[action].map((p, i) => `<tr><td class="plot">${esc(p.plot)}</td><td>${esc(p.city)}</td><td class="wrap">${esc(p.region)}</td>
       <td class="wrap">${esc(p.square)}</td><td>${esc(p.area)}</td><td>${esc(t12(p.status_since))}<span class="sub">${esc((p.status_since || "").slice(0, 10))}</span></td>
@@ -93,11 +99,11 @@ function renderOfficial(r) {
     ${r.reserve.length ? '<p><button class="primary" data-official-action="all">احجز الكل</button></p>' : ""}
     ${group("amber", "محجوزة رسمي ومتاحة عندنا", "", r.reserve, table("reserve"), true)}
     ${group("red", "متاحة رسمي ومحجوزة عندنا", "", r.release, table("release"), true)}
-    ${group("blue", "مش متربطة", "", r.aliases, `<div style="overflow:auto"><table><thead><tr><th>المدينة</th><th>الحي / المنطقة</th>
+    ${group("blue", "مش متربطة", "", r.aliases, `<div class="table-wrap"><table><thead><tr><th>المدينة</th><th>الحي / المنطقة</th>
       <th>المنطقة في مدينتي</th><th>القطع</th><th></th></tr></thead><tbody>
       ${r.aliases.map((a, i) => `<tr><td>${esc(a.city)}</td><td class="wrap">${esc(a.sector)}</td><td class="wrap">${esc(a.region)}</td>
       <td>${a.plots}</td><td><button data-official-action="alias" data-index="${i}">اربط</button></td></tr>`).join("")}</tbody></table></div>`, true)}
-    ${group("gray", "مش متربطة", "", r.unmatched_examples || [], `<div style="overflow:auto"><table><thead><tr>
+    ${group("gray", "مش متربطة", "", r.unmatched_examples || [], `<div class="table-wrap"><table><thead><tr>
       <th>المدينة</th><th>الحي / المنطقة</th><th>المربع</th><th>رقم القطعة</th><th>المساحة</th></tr></thead><tbody>
       ${(r.unmatched_examples || []).map(p => `<tr><td>${esc(p.city)}</td><td class="wrap">${esc(p.sector)}</td>
       <td class="wrap">${esc(p.block)}</td><td>${esc(p.plot)}</td><td>${esc(p.area)}</td></tr>`).join("")}</tbody></table></div>`, false)}`;
@@ -150,7 +156,7 @@ const tgCell = (p, day) => `<a class="link" href="/?q=${encodeURIComponent(p.plo
   <span class="status s-${p.status}">${STATUS[p.status]}</span>`;
 
 function dashTable(list, day, withTg) {
-  return `<div style="overflow:auto"><table><thead><tr><th>رقم القطعة</th><th>المدينة</th><th>المنطقة</th><th>المساحة</th>
+  return `<div class="table-wrap"><table><thead><tr><th>رقم القطعة</th><th>المدينة</th><th>المنطقة</th><th>المساحة</th>
     <th>اتحجزت في مدينتي</th>${withTg ? "<th>رسالة التليجرام</th>" : ""}<th>#مدينتي</th><th></th></tr></thead><tbody>
     ${list.map(d => `<tr><td class="plot">${esc(d.plot)}</td><td>${esc(d.city)}</td><td class="wrap">${esc(d.region)}</td>
       <td>${d.area ? esc(d.area) + " م²" : ""}</td><td>${dashTime(d, day)}${d.status && d.status !== "reserved" ? ` <span class="status s-failed">مش محجوزة دلوقتي!</span>` : ""}</td>
@@ -217,7 +223,7 @@ function render(r) {
         r.tg_other_day, dashTable(r.tg_other_day, day, true), false)}
     ${group("gray", "⏳ في التليجرام ولسه مش محجوزة في مدينتي",
         "منتظرة أو محتاجة مراجعة في صفحة الحجوزات.", r.not_reserved,
-        `<div style="overflow:auto"><table><thead><tr><th>رقم القطعة</th><th>المدينة</th><th>الحي / المنطقة</th><th>المربع</th><th>الرسالة</th></tr></thead><tbody>
+        `<div class="table-wrap"><table><thead><tr><th>رقم القطعة</th><th>المدينة</th><th>الحي / المنطقة</th><th>المربع</th><th>الرسالة</th></tr></thead><tbody>
         ${r.not_reserved.map(p => `<tr><td class="plot">${esc(p.plot)}</td><td>${esc(p.city)}</td><td class="wrap">${esc(p.sector)}</td>
           <td class="wrap">${esc(p.block)}</td><td>${tgCell(p, day)}</td></tr>`).join("")}</tbody></table></div>`, false)}`;
   $("checkedAt").textContent = "آخر مقارنة " + t12(r.checked_at);

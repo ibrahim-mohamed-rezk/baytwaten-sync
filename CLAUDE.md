@@ -225,6 +225,11 @@ UI text is Egyptian Arabic, RTL.
     "اتحجزت امتى" is `plots.done_at`, set by `db.update_plot()` whenever the status becomes done (cleared otherwise);
     older rows were backfilled from the last `approve`/`auto_verified` log entry. It is when we reserved or confirmed it,
     not madinty's own تاريخ الحجز.
+- UI extras (2026-12-15): the panel hides archived rows by default (toolbar "🗄 الأرشيف القديم (N)", `?archive=only`), has
+  row checkboxes with a sticky bulk bar (`/api/plots/bulk`) and a chart card from `/api/stats` (by hour + last 7 days,
+  inline SVG). Below 700 px the table turns into cards (`data-label` per cell). Dark mode: `<html data-theme>`, set from
+  localStorage `theme` (or the system setting) by a small inline script in each page's `<head>`; the switch is in the
+  status dropdown. Colors are CSS variables in shell.css with a `[data-theme=dark]` set; don't hard-code light colors.
 - `check_dashboard.py`: read-only connection check (login + search, prints parsed rows, dumps `debug_page.html` if nothing parsed).
 - Desktop launcher: `scripts/make_shortcut.ps1` draws `app/static/icon.ico` (also the tab icon) and creates the desktop
   shortcut "بيت الوطن – الحجوزات" -> `start.bat`, window minimized. Keep the script saved as UTF-8 with BOM, or

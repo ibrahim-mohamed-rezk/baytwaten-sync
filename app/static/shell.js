@@ -11,8 +11,9 @@ const tgLink = msgId => Shell.state?.tg_channel_id
   ? `tg://privatepost?channel=${Shell.state.tg_channel_id}&post=${msgId}` : null;
 const STATUS = { pending:"منتظر", done:"اتحدّث", failed:"محتاج مراجعة", rejected:"مرفوض", duplicate:"مكرر" };
 
-async function api(path, method = "GET") {
-  const r = await fetch(path, { method });
+async function api(path, method = "GET", data) {
+  const r = await fetch(path, { method, ...(data === undefined ? {} : {
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }) });
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.detail || r.statusText);
   return body;
@@ -86,6 +87,28 @@ const Restore = (() => {
   return { remember, last: path => store("last:" + path) || "" };
 })();
 
+const Theme = (() => {
+  const media = matchMedia("(prefers-color-scheme: dark)");
+  let setting;
+  const read = () => { try { setting = localStorage.getItem("theme"); } catch { setting = null; } };
+  function apply() {
+    const dark = setting === "dark" || (setting !== "light" && media.matches);
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    if ($("darkMode")) {
+      $("darkMode").checked = dark;
+      $("stTheme").classList.toggle("on", dark);
+    }
+  }
+  read(); apply();
+  media.addEventListener("change", apply);
+  addEventListener("storage", e => { if (e.key === "theme" || e.key === null) { read(); apply(); } });
+  return { apply, toggle(dark) {
+    setting = dark ? "dark" : "light";
+    try { localStorage.setItem("theme", setting); } catch { /* Keep the choice for this page. */ }
+    apply();
+  } };
+})();
+
 const Shell = (() => {
   // to add a page: one entry here, one FileResponse route in app/main.py
   const LINKS = [
@@ -138,12 +161,19 @@ const Shell = (() => {
           <label class="dd-switch" id="stAuto" title="تحديث الداشبورد تلقائي للقطع المطابقة 100%">
             <span><b>تحديث تلقائي</b><small>يحجز في مدينتي القطع المطابقة 100% من غير ما تدوس</small></span>
             <input type="checkbox" id="autoMode"><span class="knob"></span></label>
+          <label class="dd-switch" id="stTheme"><span><b>🌙 الوضع الليلي</b></span>
+            <input type="checkbox" id="darkMode"><span class="knob"></span></label>
           <button id="listenerBtn">…</button>
         </div>
       </div>
     </div>
   </header>`);
 
+  Theme.apply();
+  $("darkMode").onchange = e => Theme.toggle(e.target.checked);
+  new ResizeObserver(entries => {
+    document.documentElement.style.setProperty("--shell-height", entries[0].target.offsetHeight + "px");
+  }).observe(document.querySelector("header.shell"));
   const ICONS = { telegram: "✈️", eltaiseer: "🌐", rabie: "👷" };
   const row = (cls, icon, label, detail) =>
     `<div class="dd-row ${esc(cls)}"><i></i><span class="ic">${icon}</span><b>${esc(label)}</b><small>${esc(detail || "")}</small></div>`;

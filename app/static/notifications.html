@@ -2,6 +2,11 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
+<script>
+(() => { let theme; try { theme = localStorage.getItem("theme"); } catch {}
+  document.documentElement.dataset.theme = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>الإشعارات – بيت الوطن</title>
 <link rel="stylesheet" href="/static/shell.css">
@@ -14,14 +19,14 @@
   .list { overflow:hidden; }
   .item { display:flex; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); align-items:flex-start; }
   .item:last-child { border-bottom:none; }
-  .item.unread { background:#eef2ff; }
+  .item.unread { background:var(--unread-bg); }
   .icon { font-size:18px; line-height:1.3; width:22px; text-align:center; flex:none; }
   .content { flex:1; min-width:0; }
   .title { font-weight:600; }
   .body { color:var(--muted); font-size:13px; margin-top:3px; white-space:pre-wrap; overflow-wrap:anywhere; }
   .meta { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:5px; font-size:12px; color:var(--muted); }
   .chip { padding:1px 8px; border-radius:999px; background:var(--soft); }
-  .chip.win { background:#fef3c7; color:#92400e; }
+  .chip.win { background:var(--warn-pill); color:var(--warn-deep); }
   .meta a { color:var(--blue); text-decoration:none; }
   .time { flex:none; color:var(--muted); font-size:12px; padding-top:2px; }
   @media (max-width:600px) { .item { flex-wrap:wrap; } }
