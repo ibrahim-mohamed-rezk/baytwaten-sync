@@ -384,7 +384,14 @@ BLOCK_CODES = {(normalize(city), _key(block)): code for (city, block), code in _
 def block_codes(plot: dict) -> set[str]:
     """The neighborhood codes Telegram's block names, written out or implied (BLOCK_CODES)."""
     hint = BLOCK_CODES.get((normalize(plot.get("city")), _key(plot.get("block"))))
-    return set(_codes(plot.get("block"))) or ({hint} if hint else set())
+    codes = set(_codes(plot.get("block"))) or ({hint} if hint else set())
+    # أسيوط الجديدة "المجاورة الرابعة A" = "مجاوره 4 a": neighborhood 4, sub-area A (madinty 151A, المجاورة A, region
+    # "... المجاورة الرابعة ..."). A digit followed by letters names both; spaced letters ("( T I)") stay one code.
+    for c in CODE.findall(_key(plot.get("block"))):
+        m = re.fullmatch(r"(\d+)\s+([a-z]+)", c)
+        if m:
+            codes |= set(m.groups())
+    return codes
 
 
 def _code(s: str | None) -> str | None:

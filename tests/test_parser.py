@@ -224,6 +224,23 @@ def test_match_region_with_block_code():
     assert not match(tg, rows)[1]
 
 
+def test_match_ordinal_neighborhood_with_letter():
+    """Real أسيوط الجديدة row (2026-12-15): block "المجاورة الرابعة A" is madinty 151A, المجاورة A."""
+    region = "التوسعات الشمالية المجاورة الرابعة الحى الخامس"
+    rows = [{"id": "21678", "plot": "151A", "city": "اسيوط الجديدة", "region": region, "neighborhood": "المجاورة A",
+             "area": 486.3, "status": "reserved"},
+            {"id": "21679", "plot": "151B", "city": "اسيوط الجديدة", "region": region, "neighborhood": "المجاورة B",
+             "area": 486.3, "status": "available"},
+            {"id": "34062", "plot": "151", "city": "اسيوط الجديدة", "region": "التوسعات الجنوبية الشرقية - منطقة بيت الوطن",
+             "neighborhood": "", "area": 685.82, "status": "reserved"}]
+    tg = {"city": "أسيوط الجديدة", "sector": region, "block": "الحى الخامس - المجاورة الرابعة A", "plot": "151", "area": 486.3}
+    pool, confident = match(tg, rows)
+    assert [c["id"] for c in pool] == ["21678"] and confident, pool
+    tg["block"] = "الحى الخامس - المجاورة الرابعة B"
+    pool, confident = match(tg, rows)
+    assert [c["id"] for c in pool] == ["21679"] and confident, pool
+
+
 def test_match_ordinal_neighborhood():
     """Real أسيوط الجديدة rows (2026-11-10): block "المجاورة الرابعة" (a word, not a digit) and 🏘
     "الحى السادس مجاورة (4-5)"; madinty has "37-4" in "الحى السادس - المجاورة 4 - 5"."""

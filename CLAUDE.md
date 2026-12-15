@@ -293,6 +293,8 @@ UI text is Egyptian Arabic, RTL.
   - Neighborhoods written as ordinal words: أسيوط الجديدة block "المجاورة الرابعة" + 🏘 "الحى السادس مجاورة (4-5)" is madinty
     `37-4` in "الحى السادس - المجاورة 4 - 5". `dashboard._key()` (normalize + drop ال before مجاورة/منطقة + ordinal word
     right after them -> digit) is used for codes and every region comparison, including `main.py`'s candidates/alias checks.
+  - A digit code followed by a letter names both: أسيوط الجديدة block "المجاورة الرابعة A" ("مجاوره 4 a") is madinty `151A`
+    with المجاورة A (`block_codes()` adds 4 and a to "4a"; spaced letters like "( T I)" stay one code).
   - Letter suffix Telegram never names: أكتوبر الجديدة has `154A` (743.9) / `154B` (500) while Telegram sends "154" with no
     code in the block. `same_number_loose()` lets any suffix through only when Telegram names no neighborhood at all;
     such a guessed suffix is confident only with both areas known and exactly one within 1 m².
